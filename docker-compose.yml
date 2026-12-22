@@ -1,0 +1,32 @@
+services:
+  # Ziua 2: baza de date
+  postgres:
+    image: postgres:17-alpine
+    container_name: posture-db
+    environment:
+      POSTGRES_DB: posture
+      POSTGRES_USER: posture
+      POSTGRES_PASSWORD: posture
+    ports:
+      - "5433:5432"   # 5433 pe Windows (5432 e ocupat de alt proiect) -> 5432 în container
+    volumes:
+      - posture-data:/var/lib/postgresql/data
+
+  # Ziua 10: serverul Java, tot în Docker. Pornește doar cu:  docker compose --profile app up -d --build
+  # (fără --profile app pornește doar baza de date, iar serverul îl rulez cu .\mvnw spring-boot:run)
+  api:
+    build: .
+    container_name: posture-api
+    profiles: ["app"]
+    depends_on:
+      - postgres
+    environment:
+      # În rețeaua Docker, baza de date se numește „postgres” și ascultă pe portul ei intern, 5432
+      DB_URL: jdbc:postgresql://postgres:5432/posture
+      DB_USER: posture
+      DB_PASSWORD: posture
+    ports:
+      - "8080:8080"
+
+volumes:
+  posture-data:

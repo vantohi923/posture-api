@@ -2,9 +2,11 @@
 
 Server REST în **Java (Spring Boot)** pentru proiectul [posture-monitor-ml](https://github.com/vantohi923/posture-monitor-ml).
 
-Aplicația de pe laptop (Python) recunoaște postura din camera web. Acest server **primește evenimentele** de la ea, le **salvează** și **calculează statistici** (de exemplu: „azi ai stat cocoșat 47 de minute”).
+Aplicația de pe laptop (Python) recunoaște postura din camera web. Acest server **primește evenimentele** de la ea, le **salvează** în PostgreSQL și **calculează statistici** (de exemplu: „azi ai stat cocoșat 47 de minute, adică 24% din timp”).
 
-> **Stadiu:** Ziua 0 ✅ — proiectul generat cu Spring Initializr pornește, `/actuator/health` răspunde `{"status":"UP"}`. Urmează Ziua 1 (primul endpoint).
+> **Stadiu:** Zilele 0–10 ✅ — API complet (sesiuni, evenimente, statistici, setări), erori clare, 11 teste care trec, Swagger, Docker; `app.py` din proiectul ML trimite deja datele. Urmează: securitate (cheie API) și deploy pe AWS.
+
+Explicația fiecărei clase, pe înțelesul unui începător: **[COD_EXPLICAT.md](COD_EXPLICAT.md)**.
 
 ---
 
@@ -12,17 +14,19 @@ Aplicația de pe laptop (Python) recunoaște postura din camera web. Acest serve
 
 ```mermaid
 flowchart LR
-    A(("app.py<br/>Python")) -- "trimite evenimente<br/>(fără imagini!)" --> B(("posture-api<br/>Java"))
+    A(("app.py<br/>Python")) -- "perioade de postură<br/>(fără imagini!)" --> B(("posture-api<br/>Java"))
     B -- "salvează" --> C[("PostgreSQL")]
     B -- "pragul alertei" --> A
-    D(("dashboard /<br/>browser")) -- "cere statistici" --> B
+    D(("browser /<br/>Swagger")) -- "statistici" --> B
 ```
 
-- **Imaginile nu părăsesc niciodată laptopul.** Pe server ajung doar evenimente de forma:
+- **Imaginile nu părăsesc niciodată laptopul.** Pe server ajung doar perioade de forma:
   ```json
-  { "postura": "cocosat", "inceput": "2027-01-10T14:32:05", "durataSecunde": 42 }
+  { "posture": "cocosat", "startedAt": "2027-01-10T14:32:05", "durationSeconds": 42 }
   ```
-- Legătura merge **în ambele sensuri**: Python trimite date, iar Java îi spune după câte secunde să dea alerta.
+- Python trimite o perioadă **când se schimbă postura** (nu la fiecare cadru), deci câteva cereri pe minut, nu 30 pe secundă.
+- Legătura merge **în ambele sensuri**: la pornire, `app.py` citește de pe server după câte secunde să dea alerta.
+- Dacă serverul e oprit, `app.py` merge normal, doar că nu salvează statisticile.
 
 ---
 
@@ -39,20 +43,20 @@ Scopul e un cod pe care **îl pot explica rând cu rând la interviu**, nu cel m
 | excepții simple + un singur `@RestControllerAdvice` | ierarhii mari de excepții |
 | un singur modul Maven | multi-module, Spring Cloud, programare reactivă (WebFlux) |
 
-**Denumiri:** clasele, metodele și URL-urile sunt în **engleză** (așa se scrie în firme), iar comentariile și acest README sunt în **română**.
+**Denumiri:** clasele, metodele și URL-urile sunt în **engleză** (așa se scrie în firme), iar comentariile și documentația sunt în **română**.
 
 ---
 
-## Cele 3 straturi, explicate simplu
+## Cele 3 straturi
 
 ```
 cerere HTTP (de la Python sau din browser)
    │
    ▼
-Controller   → „recepția”: primește cererea, verifică datele, întoarce răspunsul (JSON)
+Controller   → „recepția”: primește cererea, verifică datele (@Valid), întoarce JSON
    │
    ▼
-Service      → „bucătăria”: regulile aplicației (de ex. nu adaugi evenimente într-o sesiune închisă)
+Service      → „bucătăria”: regulile aplicației (ex. nu adaugi evenimente într-o sesiune închisă)
    │
    ▼
 Repository   → „depozitul”: citește și scrie în baza de date (Spring scrie singur SQL-ul)
@@ -61,142 +65,136 @@ Repository   → „depozitul”: citește și scrie în baza de date (Spring sc
 PostgreSQL
 ```
 
-De ce 3 straturi: fiecare clasă are **o singură treabă**, deci e ușor de testat și de schimbat.
-
 ---
 
-## Datele pe care le salvăm
+## Structura
 
 ```
-Session (o sesiune de lucru la birou)
- ├─ id
- ├─ startedAt     când ai pornit app.py
- └─ endedAt       când l-ai oprit (gol cât timp rulează)
+src/main/java/com/vantohi/posture_api/
+├── controller/   PingController, SessionController, PostureEventController, StatsController, SettingsController
+├── service/      SessionService, PostureEventService, StatsService, SettingsService
+├── repository/   SessionRepository, PostureEventRepository, SettingsRepository
+├── model/        Session, PostureEvent, Settings              (@Entity = tabele în baza de date)
+├── dto/          PostureEventRequest, PostureEventsRequest, DailyStatsResponse, SettingsRequest
+└── exception/    NotFoundException, SessionEndedException, GlobalExceptionHandler
 
-PostureEvent (o perioadă în aceeași postură)
- ├─ id
- ├─ session       din ce sesiune face parte   (multe evenimente → o sesiune)
- ├─ posture       "drept" / "cocosat" / "aplecat"
- ├─ startedAt
- └─ durationSeconds
-
-Settings (o singură linie)
- └─ alertAfterSeconds   după câte secunde de postură greșită apare alerta (acum 3)
+src/test/java/com/vantohi/posture_api/
+├── service/      SessionServiceTest, StatsServiceTest           (teste unitare, cu Mockito)
+└── ApiIntegrationTest                                          (toată aplicația + bază H2 în memorie)
 ```
 
+## Tabelele
+
+```
+sessions                     posture_events                         settings
+─────────────                ──────────────────────                 ───────────────────
+id            PK  ◄──────┐   id               PK                    id                 PK (mereu 1)
+started_at               └── session_id       FK                    alert_after_seconds
+ended_at (null = deschisă)   posture          drept/cocosat/aplecat
+                             started_at
+                             duration_seconds
+```
+
+O sesiune are **multe** evenimente (`@ManyToOne` în `PostureEvent`).
+
 ---
 
-## Endpoint-urile (ce va ști serverul)
+## Endpoint-urile
 
-| Metodă | URL | Ce face |
-|---|---|---|
-| `GET` | `/api/ping` | test: răspunde `"pong"` |
-| `POST` | `/api/sessions` | începe o sesiune nouă |
-| `GET` | `/api/sessions` | lista sesiunilor |
-| `PATCH` | `/api/sessions/{id}/end` | închide o sesiune |
-| `POST` | `/api/sessions/{id}/events` | adaugă evenimente de postură |
-| `GET` | `/api/stats/daily?date=2027-01-10` | câte secunde din fiecare postură într-o zi |
-| `GET` / `PUT` | `/api/settings` | citește / schimbă pragul alertei |
-| `GET` | `/actuator/health` | „serverul e în viață?” (gata, vine cu Spring) |
-
----
-
-## Planul pe zile
-
-Fiecare zi = o bucată mică, scrisă de mine pas cu pas, testată, apoi commit.
-
-| Zi | Ce fac | Ce învăț | Stadiu |
+| Metodă | URL | Ce face | Răspuns |
 |---|---|---|---|
-| **0** | generez proiectul, îl pornesc, verific `/actuator/health` | structura unui proiect Spring Boot, Maven Wrapper | ✅ |
-| **1** | primul controller: `GET /api/ping` | `@RestController`, `@GetMapping`, ce e un endpoint | ⬜ |
-| **2** | PostgreSQL în Docker (`docker-compose.yml`) + conectare | Docker, `application.properties`, JPA | ⬜ |
-| **3** | entitatea `Session` + repository + service + controller | `@Entity`, `JpaRepository`, cele 3 straturi | ⬜ |
-| **4** | `PostureEvent`: adaug evenimente într-o sesiune | relația `@ManyToOne`, DTO cu `record`, `@Valid` | ⬜ |
-| **5** | erori frumoase: 404 dacă sesiunea nu există, 400 dacă datele sunt greșite | excepții, `@RestControllerAdvice`, coduri HTTP | ⬜ |
-| **6** | statistici pe zi: secunde pe fiecare postură | interogări în repository, agregare simplă | ⬜ |
-| **7** | `Settings`: pragul alertei citit de app.py | `GET` + `PUT`, o singură linie în tabel | ⬜ |
-| **8** | teste: service (JUnit + Mockito) și controller (MockMvc) | de ce testăm, cum arată un test | ⬜ |
-| **9** | `app.py` trimite evenimente la server | legătura Python ↔ Java prin HTTP (`requests`) | ⬜ |
-| **10** | documentație Swagger + aplicația în Docker + README final | OpenAPI, `Dockerfile` | ⬜ |
-| *mai târziu* | protecție cu cheie API, apoi JWT; deploy pe AWS | securitate, cloud | ⬜ |
+| `GET` | `/api/ping` | test rapid | `pong` |
+| `POST` | `/api/sessions` | începe o sesiune | `201` + sesiunea |
+| `GET` | `/api/sessions` | toate sesiunile, cele mai noi primele | `200` |
+| `GET` | `/api/sessions/{id}` | o sesiune | `200` / `404` |
+| `PATCH` | `/api/sessions/{id}/end` | închide sesiunea | `200` / `404` / `409` dacă e deja închisă |
+| `POST` | `/api/sessions/{id}/events` | adaugă perioade de postură (în lot) | `201` / `400` / `404` / `409` |
+| `GET` | `/api/sessions/{id}/events` | perioadele unei sesiuni | `200` / `404` |
+| `GET` | `/api/stats/daily?date=2027-01-10` | secunde pe fiecare postură + procent de postură greșită | `200` |
+| `GET` | `/api/settings` | pragul alertei | `200` |
+| `PUT` | `/api/settings` | schimbă pragul (1–600 s) | `200` / `400` |
+| `GET` | `/actuator/health` | starea serverului și a bazei de date | `200` |
+| — | `/swagger-ui.html` | **pagină din care poți încerca toate endpoint-urile** | — |
 
----
+Exemplu de statistici:
 
-## Cum arată codul (exemple de nivelul țintă)
-
-**Controller** — doar primește și răspunde:
-
-```java
-@RestController
-@RequestMapping("/api/sessions")
-public class SessionController {
-
-    private final SessionService sessionService;
-
-    // Spring îmi dă singur SessionService-ul (injectare prin constructor)
-    public SessionController(SessionService sessionService) {
-        this.sessionService = sessionService;
-    }
-
-    @PostMapping
-    public Session start() {
-        return sessionService.startSession();
-    }
-}
+```json
+{ "date": "2026-12-22",
+  "secondsPerPosture": { "drept": 375, "cocosat": 120, "aplecat": 0 },
+  "totalSeconds": 495,
+  "badPosturePercent": 24.2 }
 ```
 
-**Service** — regula aplicației, scrisă clar:
+Toate erorile au aceeași formă, de exemplu:
 
-```java
-@Service
-public class SessionService {
-
-    private final SessionRepository sessionRepository;
-
-    public SessionService(SessionRepository sessionRepository) {
-        this.sessionRepository = sessionRepository;
-    }
-
-    public Session startSession() {
-        Session session = new Session();
-        session.setStartedAt(LocalDateTime.now());
-        return sessionRepository.save(session);
-    }
-}
-```
-
-**Repository** — o interfață, fără cod: Spring scrie singur SQL-ul:
-
-```java
-public interface SessionRepository extends JpaRepository<Session, Long> {
-}
-```
-
-**DTO** — datele care vin de la Python, cu validare:
-
-```java
-public record PostureEventRequest(
-        @NotBlank String posture,
-        @NotNull LocalDateTime startedAt,
-        @Positive int durationSeconds
-) {
-}
+```json
+{ "error": "events[0].posture: posture trebuie sa fie drept, cocosat sau aplecat" }
 ```
 
 ---
 
 ## Rulare
 
-Cerințe: **Java 17+** (Maven nu trebuie instalat, vine `mvnw` în proiect); din Ziua 2 și **Docker**.
+Cerințe: **Java 17+** (Maven nu trebuie instalat, vine `mvnw` în proiect) și **Docker Desktop** pornit.
+
+**Varianta 1 — pentru lucru zilnic** (baza de date în Docker, serverul din terminal):
 
 ```powershell
 cd E:\An3\posture-api
-.\mvnw spring-boot:run
+docker compose up -d          # pornește doar PostgreSQL (portul 5433)
+.\mvnw spring-boot:run        # pornește serverul pe portul 8080
 ```
 
-Apoi în browser: <http://localhost:8080/actuator/health> → `{"status":"UP"}`.
+**Varianta 2 — totul în Docker** (cum va rula pe AWS):
 
-Oprire: `Ctrl + C` în terminal.
+```powershell
+docker compose --profile app up -d --build
+```
+
+Apoi deschide <http://localhost:8080/swagger-ui.html>.
+
+**Cu proiectul ML:** pornești serverul, apoi în `ProiectML` rulezi `python src/app.py` → în consolă apare `Conectat la posture-api, sesiunea N`. După ce stai puțin în fața camerei, vezi statisticile la <http://localhost:8080/api/stats/daily>.
+
+**Teste** (nu au nevoie de Docker, folosesc baza H2 în memorie):
+
+```powershell
+.\mvnw test
+```
+
+Oprire: `Ctrl + C` pentru server, `docker compose down` pentru baza de date (datele rămân salvate în volumul `posture-data`).
+
+> Portul bazei de date e **5433**, nu 5432 (implicit), pentru că 5432 e folosit de alt proiect pe același calculator.
+
+---
+
+## Planul pe zile
+
+| Zi | Ce am făcut | Ce am învățat | Stadiu |
+|---|---|---|---|
+| **0** | proiect generat cu Spring Initializr, pornit, `/actuator/health` | structura unui proiect Spring Boot, Maven Wrapper | ✅ |
+| **1** | primul endpoint: `GET /api/ping` | `@RestController`, `@GetMapping` | ✅ |
+| **2** | PostgreSQL în Docker + conectare | Docker Compose, `application.properties`, JPA | ✅ |
+| **3** | `Session`: entitate, repository, service, controller | `@Entity`, `JpaRepository`, cele 3 straturi | ✅ |
+| **4** | `PostureEvent`: perioade de postură într-o sesiune | `@ManyToOne`, DTO cu `record`, `@Valid` | ✅ |
+| **5** | erori clare: 400, 404, 409 | excepții, `@RestControllerAdvice`, coduri HTTP | ✅ |
+| **6** | statistici pe zi | metode de interogare din numele metodei, agregare cu `for` | ✅ |
+| **7** | `Settings`: pragul alertei, citit de `app.py` | `GET` + `PUT`, un singur rând în tabel | ✅ |
+| **8** | 11 teste: unitare (Mockito) și de integrare (MockMvc + H2) | de ce testăm, mock vs. test de integrare | ✅ |
+| **9** | `app.py` trimite perioadele la server ([client_api.py](https://github.com/vantohi923/posture-monitor-ml/blob/main/src/client_api.py)) | legătura Python ↔ Java prin HTTP (`requests`) | ✅ |
+| **10** | Swagger UI + `Dockerfile` + rulare totul în Docker | OpenAPI, imagini Docker multi-stage | ✅ |
+| *urmează* | protecție cu cheie API, apoi JWT | securitate | ⬜ |
+| *urmează* | deploy pe AWS (ECR + ECS/App Runner + RDS), GitHub Actions | cloud, CI/CD | ⬜ |
+
+---
+
+## Ce am observat / probleme rezolvate
+
+| Problemă | Cauză | Rezolvare |
+|---|---|---|
+| `docker compose up` → `failed to connect to the docker API` | Docker Desktop era oprit / WSL blocat (`0x80072746`) | `wsl --shutdown`, apoi repornit Docker Desktop |
+| `port is already allocated` pe 5432 | alt proiect folosea deja PostgreSQL pe 5432 | baza acestui proiect pe **5433** |
+| `exec format error` la pornirea PostgreSQL | imaginea s-a descărcat corupt când discul C: era plin | eliberat spațiu, folosit `postgres:17-alpine` |
+| testele ar fi avut nevoie de Docker | testele foloseau baza reală | în teste, bază **H2 în memorie** (`src/test/resources/application.properties`) |
 
 ---
 
@@ -207,7 +205,10 @@ Oprire: `Ctrl + C` în terminal.
 | Java | 17 | limbajul |
 | Spring Boot | 4.2.1 | framework-ul pentru server |
 | Spring Web MVC | — | endpoint-uri REST |
-| Validation | — | verificarea datelor primite (`@NotBlank`, `@Positive`) |
+| Spring Data JPA + Hibernate | — | lucrez cu obiecte Java, Spring scrie SQL-ul |
+| PostgreSQL | 17 (Docker) | baza de date |
+| Validation | — | verificarea datelor primite (`@NotNull`, `@Pattern`, `@Positive`) |
 | Actuator | — | `/actuator/health`, util la deploy |
-| *de adăugat:* Spring Data JPA + PostgreSQL | — | baza de date (Ziua 2) |
-| *de adăugat:* JUnit 5, Mockito | — | teste (Ziua 8) |
+| springdoc-openapi | 3.3.0 | Swagger UI |
+| JUnit 5, Mockito, MockMvc, H2 | — | teste |
+| Docker, Docker Compose | — | baza de date și aplicația în containere |
