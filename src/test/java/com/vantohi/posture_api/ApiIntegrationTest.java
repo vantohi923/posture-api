@@ -4,6 +4,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -37,6 +38,18 @@ class ApiIntegrationTest {
     void ping_returnsPong() throws Exception {
         mockMvc.perform(get("/api/ping"))
                 .andExpect(status().isOk());
+    }
+
+    @Test
+    void cors_allowsDashboardOrigin_only() throws Exception {
+        // Dashboard-ul de pe 5173 primește antetul care îi dă voie browserului să citească răspunsul
+        mockMvc.perform(get("/api/ping").header("Origin", "http://localhost:5173"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Access-Control-Allow-Origin", "http://localhost:5173"));
+
+        // Alt site nu are voie
+        mockMvc.perform(get("/api/ping").header("Origin", "http://site-strain.com"))
+                .andExpect(status().isForbidden());
     }
 
     @Test

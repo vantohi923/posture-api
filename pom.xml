@@ -54,6 +54,17 @@
 			<scope>runtime</scope>
 		</dependency>
 
+		<!-- Ziua 11: Flyway = tabelele le scriu eu în fișiere .sql (src/main/resources/db/migration),
+		     iar Flyway le rulează în ordine, o singură dată fiecare -->
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-flyway</artifactId>
+		</dependency>
+		<dependency>
+			<groupId>org.flywaydb</groupId>
+			<artifactId>flyway-database-postgresql</artifactId>
+		</dependency>
+
 		<!-- Ziua 10: documentație automată + pagină de test (Swagger UI) -->
 		<dependency>
 			<groupId>org.springdoc</groupId>

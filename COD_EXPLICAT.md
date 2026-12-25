@@ -82,7 +82,7 @@ Metoda `main` pornește Spring: serverul web (Tomcat) pe portul 8080, conexiunea
 | `Settings` | `settings` | un singur rând (`id = 1`): `alertAfterSeconds` (implicit 3) |
 
 - Constructorul gol e cerut de Hibernate (el creează obiectele când citește din bază).
-- `ddl-auto=update` din `application.properties` face ca Hibernate să **creeze singur tabelele** după aceste clase.
+- Până în Ziua 10, `ddl-auto=update` făcea ca Hibernate să **creeze singur tabelele** după aceste clase. Din Ziua 11 tabelele le scriu eu în SQL (Flyway, vezi secțiunea 8), iar Hibernate doar verifică (`validate`).
 - `@JsonIgnore` pe `session` din `PostureEvent`: altfel, fiecare eveniment din JSON ar conține toată sesiunea.
 
 ### `repository/` — accesul la bază
@@ -252,4 +252,162 @@ Copiez întâi `pom.xml` și abia apoi `src`: dacă schimb doar codul, Docker re
 | De ce nu trimiți imagini? | confidențialitate (GDPR): pe server ajung doar postura și durata |
 | De ce H2 în teste? | teste rapide, fără Docker; compromisul e că nu e identic cu PostgreSQL → Testcontainers ar fi pasul următor |
 | Cum ai rula asta în producție? | imaginea Docker în AWS (ECS/App Runner), PostgreSQL în RDS, parola în Secrets Manager prin variabila `DB_PASSWORD` |
-| Ce ai îmbunătăți? | autentificare (cheie API → JWT), migrații cu Flyway în loc de `ddl-auto=update`, Testcontainers, paginare la liste |
+| Ce ai îmbunătăți? | autentificare (cheie API → JWT), Testcontainers (teste pe PostgreSQL adevărat), paginare la liste |
+
+---
+
+## 8. Baza de date (Zilele 11–14)
+
+Ce am făcut, pe scurt: **schema bazei o scriu eu în SQL**, statisticile le calculează **baza de date**, am un **view**, o **tranzacție** și un fișier cu interogări de exersat. Stilul e cel din laboratoarele de Baze de date: constrângeri cu nume, `JOIN`, `GROUP BY`, subinterogări. Diferența e că aici e PostgreSQL, nu Oracle.
+
+### Ziua 11 — Flyway: tabelele în fișiere `.sql`
+
+**Problema cu `ddl-auto=update`:** Hibernate modifica singur tabelele la pornire. E comod, dar:
+- nu știi exact ce SQL a rulat;
+- nu șterge și nu redenumește coloane, deci schema „se strică” în timp;
+- într-o firmă, schimbările bazei trebuie să fie în Git, revizuite, la fel pe toate calculatoarele.
+
+**Soluția: migrări.** Fiecare schimbare a bazei e un fișier numerotat:
+
+```
+src/main/resources/db/migration/
+  V1__creare_tabele.sql            ← CREATE TABLE sessions, posture_events, settings
+  V2__constrangeri_si_indecsi.sql  ← ALTER TABLE ... ADD CONSTRAINT ... CHECK, CREATE INDEX
+  V3__view_rezumat_sesiuni.sql     ← CREATE VIEW session_summary
+```
+
+La pornire, Flyway:
+1. se uită în tabela `flyway_schema_history` ce versiuni au rulat deja;
+2. rulează **doar** fișierele noi, în ordine;
+3. le notează. Un fișier deja rulat **nu se mai modifică niciodată**; o schimbare nouă = `V4__...sql`.
+
+Apoi Hibernate doar **verifică** (`ddl-auto=validate`): dacă o clasă `@Entity` nu se potrivește cu tabela, aplicația nu pornește. Mai bine o eroare la pornire decât date greșite.
+
+**Constrângeri cu nume**, ca în Laboratorul 4 (`tabela_coloana_tip`):
+
+```sql
+CONSTRAINT posture_events_session_id_fk FOREIGN KEY (session_id) REFERENCES sessions (id)
+CONSTRAINT posture_events_posture_ck CHECK (posture IN ('drept', 'cocosat', 'aplecat'))
+CONSTRAINT settings_alert_ck CHECK (alert_after_seconds BETWEEN 1 AND 600)
+```
+
+De ce le pun **și în bază**, nu doar în Java (`@Pattern`, `@Min`)? Java verifică doar cererile care trec prin API. Baza verifică **orice** scriere, inclusiv din `psql`, din alt program sau după un bug. Testul `checkConstraints_rejectBadDataWrittenDirectlyInDatabase` scrie direct în bază, ocolind Java, și verifică că baza refuză.
+
+**Indecși:**
+
+```sql
+CREATE INDEX posture_events_started_at_idx ON posture_events (started_at);
+CREATE INDEX posture_events_session_id_idx ON posture_events (session_id);
+```
+
+Un index e ca indexul de la sfârșitul unei cărți: în loc să citească toate rândurile, baza sare direct la cele cerute. Costul: ocupă spațiu și face `INSERT`-urile puțin mai lente (și indexul trebuie actualizat). Îi pun pe coloanele după care **caut des**: data, la statistici, și sesiunea, la detalii. PostgreSQL face singur index pentru `PRIMARY KEY` și `UNIQUE`, dar **nu** pentru `FOREIGN KEY`.
+
+**Baza veche.** Baza ta exista deja, creată de Hibernate și cu date în ea. `spring.flyway.baseline-on-migrate=true` + `baseline-version=1` îi spune lui Flyway: „tabelele de la V1 există deja, începe cu V2”. Datele au rămas, iar înainte am făcut o copie cu `pg_dump`. Singura diferență: în baza veche, cheia străină are numele dat de Hibernate (`fkalsvih...`), iar într-o bază nouă are numele din V1.
+
+### Ziua 12 — statisticile în SQL
+
+Înainte: Java încărca **toate** perioadele zilei și le aduna cu un `for`. Acum baza face adunarea și trimite doar câteva rânduri:
+
+```sql
+SELECT CAST(e.started_at AS DATE) AS stat_day,
+       e.posture                  AS posture,
+       SUM(e.duration_seconds)    AS seconds
+FROM posture_events e
+WHERE e.started_at >= :from AND e.started_at < :to
+GROUP BY CAST(e.started_at AS DATE), e.posture
+ORDER BY stat_day, posture
+```
+
+Exemplu: 1000 de perioade într-o săptămână → baza întoarce cel mult 7 zile × 3 posturi = **21 de rânduri**.
+
+| Bucată | Ce face |
+|---|---|
+| `@Query(value = """...""", nativeQuery = true)` | SQL scris de mine, rulat exact așa (nu JPQL, nu generat din numele metodei) |
+| `:from`, `:to` + `@Param` | parametri; valorile **nu se lipesc** în text, deci SQL injection nu e posibil |
+| `>= :from AND < :to` | ziua întreagă: de la 00:00 inclusiv până la 00:00 de a doua zi exclusiv |
+| `List<Object[]>` | fiecare rând e un vector: `[ziua, postura, secunde]` |
+| `((Number) row[2]).intValue()` | `SUM` întoarce un număr mare (`Long`), îl transform în `int` |
+
+Java mai face doar ce nu e treabă de SQL: zilele fără date apar cu 0, plus procentul și forma JSON-ului. `/api/stats/daily` folosește aceeași metodă, cu o singură zi.
+
+**Endpoint nou:** `GET /api/stats/days?from=...&to=...`. Dashboard-ul poate cere 7 zile cu **o** cerere, în loc de 7. Regula: cel mult 31 de zile, iar `from` trebuie să fie înainte de `to`; altfel `400` cu `BadRequestException`.
+
+### Ziua 13 — VIEW, LEFT JOIN și tranzacție
+
+**View** = o interogare salvată în bază, pe care o citești ca pe o tabelă:
+
+```sql
+CREATE VIEW session_summary AS
+SELECT s.id, s.started_at, s.ended_at,
+       COUNT(e.id)                          AS event_count,
+       COALESCE(SUM(e.duration_seconds), 0) AS total_seconds,
+       COALESCE(SUM(CASE WHEN e.posture <> 'drept' THEN e.duration_seconds ELSE 0 END), 0) AS bad_seconds
+FROM sessions s
+LEFT JOIN posture_events e ON e.session_id = s.id
+GROUP BY s.id, s.started_at, s.ended_at;
+```
+
+- **`LEFT JOIN`**, nu `JOIN`: păstrează și sesiunile **fără** perioade. Cu `JOIN` simplu ar dispărea din rezultat.
+- **`COUNT(e.id)`**, nu `COUNT(*)`: la o sesiune goală, `e.id` e `NULL` și nu se numără, deci dă 0. `COUNT(*)` ar da 1.
+- **`COALESCE(..., 0)`**: `SUM` pe nimic dă `NULL`; vreau 0 (e `NVL` din Oracle).
+- În Java: `SessionSummary` e un `@Entity` cu **`@Immutable`** (doar citire) pe `session_summary`, iar `GET /api/sessions/summary` îl întoarce.
+
+**Tranzacție** = mai multe comenzi care se fac **ori toate, ori niciuna**:
+
+```java
+@Transactional
+public void deleteSession(Long id) {
+    Session session = getSession(id);                // 404 dacă nu există
+    postureEventRepository.deleteBySessionId(id);    // DELETE FROM posture_events WHERE session_id = ?
+    sessionRepository.delete(session);               // DELETE FROM sessions WHERE id = ?
+}
+```
+
+- Ordinea: **întâi copiii, apoi părintele**. Altfel cheia străină refuză ștergerea sesiunii.
+- Dacă a doua comandă dă eroare, Spring face **ROLLBACK** și perioadele nu rămân șterse pe jumătate. Dacă totul merge, face **COMMIT**.
+- `@Modifying` pe `deleteBySessionId`: anunță că interogarea **schimbă** date. Un singur `DELETE` pentru toate perioadele, nu câte unul pentru fiecare.
+- Alternativa: `ON DELETE CASCADE` pe cheia străină, adică baza șterge singură copiii. Am ales varianta explicită ca să se vadă tranzacția.
+
+### Ziua 14 — `sql/interogari.sql` și testele
+
+[sql/interogari.sql](sql/interogari.sql) are **23 de interogări** pe datele proiectului, în ordinea laboratoarelor:
+
+| Laborator | Ce găsești |
+|---|---|
+| 5 | `WHERE`, `ORDER BY`, `BETWEEN`, `IN`, `IS NULL` |
+| 6 | `TO_CHAR`, `ROUND`, `COALESCE`, `CASE`, diferența dintre două date |
+| 7 | `INNER JOIN`, `LEFT JOIN` + `IS NULL` (sesiuni fără date), **self-join** (perioada următoare) |
+| 8 | `COUNT`, `SUM`, `AVG`, `MAX`, `GROUP BY`, `HAVING` |
+| 9–10 | subinterogări single-row, `IN`, **corelate**, `EXISTS`, `WITH`, subinterogare în `FROM` |
+| 11–12 | `EXCEPT` (= `MINUS`), `INTERSECT`, `BEGIN` / `SAVEPOINT` / `ROLLBACK` |
+| 4 | dicționarul de date (`information_schema` = `user_constraints`), `EXPLAIN` |
+
+Tranzacția din fișier se termină cu `ROLLBACK`, deci poți rula tot fișierul fără să schimbi datele. Deschizi baza cu `docker exec -it posture-db psql -U posture -d posture` și copiezi câte o interogare.
+
+**Testele noi (`DatabaseTest`, 6 teste + 2 noi în `StatsServiceTest` = 20 în total):**
+- migrările V1–V3 au rulat și rândul de setări există;
+- baza refuză postura greșită, durata negativă, sesiunea inexistentă (FK) și pragul 0;
+- `/api/stats/days` adună corect pe zile și include zilele goale;
+- view-ul numără corect și păstrează sesiunile goale (`LEFT JOIN`);
+- `DELETE` șterge sesiunea **și** perioadele ei.
+
+Testele rulează pe H2 în modul PostgreSQL (`MODE=PostgreSQL`), cu **aceleași** fișiere Flyway, deci testele verifică și SQL-ul. Am verificat totul și pe PostgreSQL-ul real din Docker.
+
+### Întrebări de interviu — baze de date
+
+| Întrebare | Răspuns scurt |
+|---|---|
+| PRIMARY KEY vs FOREIGN KEY? | PK identifică unic un rând (unic + NOT NULL); FK leagă un rând de PK-ul altei tabele, iar baza nu te lasă să pui o valoare care nu există acolo |
+| `INNER JOIN` vs `LEFT JOIN`? | INNER: doar rândurile care au pereche în ambele tabele; LEFT: toate din stânga, cu NULL unde nu au pereche (la mine: sesiunile fără perioade) |
+| `WHERE` vs `HAVING`? | WHERE filtrează rândurile **înainte** de `GROUP BY`; HAVING filtrează grupurile **după** (poate folosi `SUM`, `COUNT`) |
+| `COUNT(*)` vs `COUNT(coloana)`? | `COUNT(*)` numără rândurile; `COUNT(coloana)` sare peste NULL-uri |
+| Ce e un index? Când NU îl pui? | o structură care găsește rapid rândurile după o coloană; nu pe tabele mici sau pe coloane rar căutate, pentru că încetinește scrierile |
+| Ce e o tranzacție? ACID? | un grup de comenzi „tot sau nimic”. **A**tomicitate (tot sau nimic), **C**onsistență (respectă constrângerile), **I**zolare (tranzacțiile nu se încurcă), **D**urabilitate (după COMMIT rămâne salvat) |
+| Ce e un view? | o interogare salvată, folosită ca o tabelă; nu ține date, le calculează la fiecare citire |
+| Subinterogare corelată? | folosește o coloană din cererea exterioară și rulează pentru fiecare rând al ei (ex. cea mai lungă perioadă a **fiecărei** sesiuni) |
+| `IN` vs `EXISTS`? | `IN` compară cu o listă de valori; `EXISTS` întreabă doar „există măcar un rând?” și se oprește la primul |
+| De ce Flyway și nu `ddl-auto=update`? | schema e în Git, versionată, identică peste tot; Hibernate nu ghicește nimic |
+| De ce calculezi în SQL și nu în Java? | baza e făcută pentru asta: trimite 21 de rânduri în loc de 1000, mai puțină memorie și rețea |
+| Ce e SQL injection și cum îl eviți? | text de la utilizator lipit în SQL care schimbă comanda; îl eviți cu parametri (`:from`, `?`), niciodată cu `"... WHERE x = '" + text + "'"` |
+| Ce e problema N+1? | 1 interogare pentru listă + câte 1 pentru fiecare element (ex. perioadele fiecărei sesiuni); o rezolvi cu `JOIN` sau cu un view ca `session_summary` |
+| Ce ai folosit la facultate vs în proiect? | la facultate MariaDB și Oracle (SQL*Plus, schema HR); în proiect PostgreSQL. Aceleași concepte, mici diferențe: `NVL` → `COALESCE`, `MINUS` → `EXCEPT`, secvențe → `IDENTITY` |

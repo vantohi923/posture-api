@@ -4,7 +4,7 @@ Server REST în **Java (Spring Boot)** pentru proiectul [posture-monitor-ml](htt
 
 Aplicația de pe laptop (Python) recunoaște postura din camera web. Acest server **primește evenimentele** de la ea, le **salvează** în PostgreSQL și **calculează statistici** (de exemplu: „azi ai stat cocoșat 47 de minute, adică 24% din timp”).
 
-> **Stadiu:** Zilele 0–10 ✅ — API complet (sesiuni, evenimente, statistici, setări), erori clare, 11 teste care trec, Swagger, Docker; `app.py` din proiectul ML trimite deja datele. Urmează: securitate (cheie API) și deploy pe AWS.
+> **Stadiu:** Zilele 0–14 ✅ — API complet (sesiuni, evenimente, statistici, setări), erori clare, **20 de teste** care trec, schema bazei scrisă de mână în SQL (Flyway: constrângeri, indecși, view), statistici calculate în SQL (`GROUP BY`), 23 de interogări de exersat în [sql/interogari.sql](sql/interogari.sql), Swagger, Docker, CORS pentru [posture-dashboard](https://github.com/vantohi923/posture-dashboard) (React); `app.py` din proiectul ML trimite deja datele. Urmează: securitate (cheie API) și deploy pe AWS.
 
 Explicația fiecărei clase, pe înțelesul unui începător: **[COD_EXPLICAT.md](COD_EXPLICAT.md)**.
 
@@ -73,14 +73,23 @@ PostgreSQL
 src/main/java/com/vantohi/posture_api/
 ├── controller/   PingController, SessionController, PostureEventController, StatsController, SettingsController
 ├── service/      SessionService, PostureEventService, StatsService, SettingsService
-├── repository/   SessionRepository, PostureEventRepository, SettingsRepository
-├── model/        Session, PostureEvent, Settings              (@Entity = tabele în baza de date)
+├── repository/   SessionRepository, PostureEventRepository (SQL scris de mână), SettingsRepository, SessionSummaryRepository
+├── model/        Session, PostureEvent, Settings  (@Entity = tabele);  SessionSummary  (view, doar citire)
 ├── dto/          PostureEventRequest, PostureEventsRequest, DailyStatsResponse, SettingsRequest
-└── exception/    NotFoundException, SessionEndedException, GlobalExceptionHandler
+├── exception/    NotFoundException, SessionEndedException, BadRequestException, GlobalExceptionHandler
+└── config/       CorsConfig  (dashboard-ul React de pe :5173 are voie să ceară date)
+
+src/main/resources/db/migration/                                (Flyway: schema bazei, scrisă de mână)
+├── V1__creare_tabele.sql            CREATE TABLE + PRIMARY KEY / FOREIGN KEY cu nume
+├── V2__constrangeri_si_indecsi.sql  CHECK-uri (postură, durată, prag 1-600) + 2 indecși
+└── V3__view_rezumat_sesiuni.sql     VIEW session_summary (LEFT JOIN + GROUP BY + CASE)
+
+sql/interogari.sql                   23 de interogări de exersat, în ordinea laboratoarelor de BD
 
 src/test/java/com/vantohi/posture_api/
 ├── service/      SessionServiceTest, StatsServiceTest           (teste unitare, cu Mockito)
-└── ApiIntegrationTest                                          (toată aplicația + bază H2 în memorie)
+├── ApiIntegrationTest                                          (toată aplicația + bază H2 în memorie)
+└── DatabaseTest                                                (migrări, constrângeri, GROUP BY, view, tranzacție)
 ```
 
 ## Tabelele
@@ -90,12 +99,17 @@ sessions                     posture_events                         settings
 ─────────────                ──────────────────────                 ───────────────────
 id            PK  ◄──────┐   id               PK                    id                 PK (mereu 1)
 started_at               └── session_id       FK                    alert_after_seconds
-ended_at (null = deschisă)   posture          drept/cocosat/aplecat
-                             started_at
-                             duration_seconds
+ended_at (null = deschisă)   posture          CHECK drept/cocosat/aplecat      CHECK 1..600
+                             started_at       INDEX
+                             duration_seconds CHECK >= 0
+
+VIEW session_summary = sessions LEFT JOIN posture_events, grupat pe sesiune:
+     id, started_at, ended_at, event_count, total_seconds, bad_seconds
 ```
 
-O sesiune are **multe** evenimente (`@ManyToOne` în `PostureEvent`).
+O sesiune are **multe** evenimente (`@ManyToOne` în `PostureEvent`, cheia străină `posture_events_session_id_fk`).
+
+Tabelele **nu** le mai creează Hibernate: le creează **Flyway** din fișierele `.sql` din `db/migration`, în ordine (V1, V2, V3), câte o singură dată. Hibernate doar verifică la pornire că se potrivesc cu clasele Java (`ddl-auto=validate`).
 
 ---
 
@@ -110,7 +124,10 @@ O sesiune are **multe** evenimente (`@ManyToOne` în `PostureEvent`).
 | `PATCH` | `/api/sessions/{id}/end` | închide sesiunea | `200` / `404` / `409` dacă e deja închisă |
 | `POST` | `/api/sessions/{id}/events` | adaugă perioade de postură (în lot) | `201` / `400` / `404` / `409` |
 | `GET` | `/api/sessions/{id}/events` | perioadele unei sesiuni | `200` / `404` |
+| `GET` | `/api/sessions/summary` | rezumatul fiecărei sesiuni (din view): nr. perioade, total, procent greșit | `200` |
+| `DELETE` | `/api/sessions/{id}` | șterge sesiunea și perioadele ei (într-o tranzacție) | `204` / `404` |
 | `GET` | `/api/stats/daily?date=2027-01-10` | secunde pe fiecare postură + procent de postură greșită | `200` |
+| `GET` | `/api/stats/days?from=2027-01-04&to=2027-01-10` | aceleași statistici pentru fiecare zi din interval (max. 31), un singur `SELECT ... GROUP BY` | `200` / `400` |
 | `GET` | `/api/settings` | pragul alertei | `200` |
 | `PUT` | `/api/settings` | schimbă pragul (1–600 s) | `200` / `400` |
 | `GET` | `/actuator/health` | starea serverului și a bazei de date | `200` |
@@ -161,6 +178,14 @@ Apoi deschide <http://localhost:8080/swagger-ui.html>.
 .\mvnw test
 ```
 
+**Baza de date, direct în SQL** (ca în laborator, dar PostgreSQL):
+
+```powershell
+docker exec -it posture-db psql -U posture -d posture
+```
+
+În `psql`: `\dt` (tabelele), `\d posture_events` (coloane, constrângeri, indecși), `\dv` (view-urile), `\q` (ieșire). Interogările de exersat sunt în [sql/interogari.sql](sql/interogari.sql).
+
 Oprire: `Ctrl + C` pentru server, `docker compose down` pentru baza de date (datele rămân salvate în volumul `posture-data`).
 
 > Portul bazei de date e **5433**, nu 5432 (implicit), pentru că 5432 e folosit de alt proiect pe același calculator.
@@ -179,9 +204,13 @@ Oprire: `Ctrl + C` pentru server, `docker compose down` pentru baza de date (dat
 | **5** | erori clare: 400, 404, 409 | excepții, `@RestControllerAdvice`, coduri HTTP | ✅ |
 | **6** | statistici pe zi | metode de interogare din numele metodei, agregare cu `for` | ✅ |
 | **7** | `Settings`: pragul alertei, citit de `app.py` | `GET` + `PUT`, un singur rând în tabel | ✅ |
-| **8** | 11 teste: unitare (Mockito) și de integrare (MockMvc + H2) | de ce testăm, mock vs. test de integrare | ✅ |
+| **8** | 12 teste: unitare (Mockito) și de integrare (MockMvc + H2), inclusiv CORS | de ce testăm, mock vs. test de integrare | ✅ |
 | **9** | `app.py` trimite perioadele la server ([client_api.py](https://github.com/vantohi923/posture-monitor-ml/blob/main/src/client_api.py)) | legătura Python ↔ Java prin HTTP (`requests`) | ✅ |
 | **10** | Swagger UI + `Dockerfile` + rulare totul în Docker | OpenAPI, imagini Docker multi-stage | ✅ |
+| **11** | schema bazei scrisă de mână: migrări **Flyway**, constrângeri cu nume (PK, FK, CHECK), indecși | DDL, constrângeri de integritate, de ce `ddl-auto=update` nu e bun în producție | ✅ |
+| **12** | statisticile calculate în **SQL** (`GROUP BY`, `SUM`), endpoint `/api/stats/days` | `@Query(nativeQuery = true)`, parametri `:from`, agregare în bază, nu în Java | ✅ |
+| **13** | **VIEW** `session_summary` (`LEFT JOIN`) + `DELETE` sesiune în **tranzacție** | view-uri, `LEFT` vs `INNER JOIN`, `@Transactional`, COMMIT / ROLLBACK | ✅ |
+| **14** | 23 de interogări în `sql/interogari.sql` + 8 teste noi pentru partea de bază de date (20 în total) | subinterogări, `EXISTS`, `WITH`, `HAVING`, `EXCEPT`, `SAVEPOINT`, `EXPLAIN` | ✅ |
 | *urmează* | protecție cu cheie API, apoi JWT | securitate | ⬜ |
 | *urmează* | deploy pe AWS (ECR + ECS/App Runner + RDS), GitHub Actions | cloud, CI/CD | ⬜ |
 
@@ -194,6 +223,8 @@ Oprire: `Ctrl + C` pentru server, `docker compose down` pentru baza de date (dat
 | `docker compose up` → `failed to connect to the docker API` | Docker Desktop era oprit / WSL blocat (`0x80072746`) | `wsl --shutdown`, apoi repornit Docker Desktop |
 | `port is already allocated` pe 5432 | alt proiect folosea deja PostgreSQL pe 5432 | baza acestui proiect pe **5433** |
 | `exec format error` la pornirea PostgreSQL | imaginea s-a descărcat corupt când discul C: era plin | eliberat spațiu, folosit `postgres:17-alpine` |
+| `Syntax error ... AS [*]day` în teste | `day` e cuvânt rezervat în H2 | alias redenumit în `stat_day` |
+| baza veche avea deja tabelele (create de Hibernate) | Flyway vrea, implicit, o bază goală | `baseline-on-migrate=true`: baza veche e „la V1”, rulează doar V2 și V3; datele rămân |
 | testele ar fi avut nevoie de Docker | testele foloseau baza reală | în teste, bază **H2 în memorie** (`src/test/resources/application.properties`) |
 
 ---
@@ -207,6 +238,7 @@ Oprire: `Ctrl + C` pentru server, `docker compose down` pentru baza de date (dat
 | Spring Web MVC | — | endpoint-uri REST |
 | Spring Data JPA + Hibernate | — | lucrez cu obiecte Java, Spring scrie SQL-ul |
 | PostgreSQL | 17 (Docker) | baza de date |
+| Flyway | — | schema bazei în fișiere `.sql` versionate (migrări) |
 | Validation | — | verificarea datelor primite (`@NotNull`, `@Pattern`, `@Positive`) |
 | Actuator | — | `/actuator/health`, util la deploy |
 | springdoc-openapi | 3.3.0 | Swagger UI |

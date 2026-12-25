@@ -1,6 +1,7 @@
 package com.vantohi.posture_api.controller;
 
 import java.time.LocalDate;
+import java.util.List;
 
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -29,5 +30,14 @@ public class StatsController {
             date = LocalDate.now();
         }
         return statsService.getDailyStats(date);
+    }
+
+    // Ziua 12: GET /api/stats/days?from=2027-01-04&to=2027-01-10
+    // -> o listă cu câte un element pentru fiecare zi (graficul pe 7 zile face 1 cerere în loc de 7)
+    @GetMapping("/api/stats/days")
+    public List<DailyStatsResponse> days(
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to) {
+        return statsService.getStatsForDays(from, to);
     }
 }
