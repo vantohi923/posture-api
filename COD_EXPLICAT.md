@@ -648,3 +648,65 @@ Ultimul pas pornește imaginea și rulează `id -un`. Dacă răspunsul nu e `pos
 | Unde ții parolele în CI? | în **GitHub Secrets** (criptate, nu apar în loguri), niciodată în cod sau în YAML. În acest pipeline nu am nevoie de niciuna |
 | De ce `permissions: contents: read`? | principiul celui mai mic privilegiu: dacă o acțiune externă ar fi compromisă, n-ar putea modifica repository-ul |
 | Ai folosit Jenkins / GitLab CI? | nu, dar ideile sunt aceleași: trigger, joburi, pași, artefacte, secrete; diferă doar sintaxa fișierului |
+
+---
+
+## 11. CD: publicarea imaginii în ghcr.io (Ziua 21)
+
+### Ce s-a schimbat
+Până la Ziua 20, CI-ul **construia** imaginea doar ca test și apoi o arunca. Acum, dacă totul trece pe `main`, imaginea e **publicată** în **GitHub Container Registry**:
+
+```
+ghcr.io/vantohi923/posture-api:latest        ← mereu ultima versiune de pe main
+ghcr.io/vantohi923/posture-api:sha-75d2fb5   ← exact codul din commit-ul 75d2fb5
+```
+
+Oricine (inclusiv serverul din AWS, la Ziua 23) pornește aplicația doar cu Docker: `docker pull` + `docker run`. Nu are nevoie de cod, JDK sau Maven.
+
+### Drumul complet de la `git push` până la imagine
+
+```mermaid
+flowchart LR
+    P["git push pe main"] --> T["teste (20)"]
+    P --> S["ShellCheck"]
+    T --> D["build imagine<br/>+ verific non-root"]
+    S --> D
+    D --> G["login ghcr.io<br/>(GITHUB_TOKEN)"]
+    G --> R["push imagine<br/>latest + sha-..."]
+```
+
+### Pașii noi din jobul `docker`
+
+| Pas | Ce face |
+|---|---|
+| `needs: [teste, scripturi]` | publicarea pornește doar dacă **ambele** joburi au trecut |
+| `permissions: packages: write` | doar acest job primește dreptul de a publica; restul pipeline-ului poate doar citi |
+| `env: PUBLIC: ...` | `true` doar la push pe `main`; la un pull request imaginea doar se construiește și se verifică, **nu** se publică |
+| `docker/metadata-action` | calculează numele și etichetele (`latest`, `sha-...`) și etichetele OCI (din ce repository și din ce commit vine imaginea) |
+| `docker/login-action` | login în ghcr.io cu **`GITHUB_TOKEN`** |
+| `docker/build-push-action` cu `push: true` | trimite imaginea; straturile vin din cache, deci nu se compilează a doua oară |
+| `$GITHUB_STEP_SUMMARY` | scrie pe pagina rulării ce imagine s-a publicat și comanda `docker pull` |
+
+### `GITHUB_TOKEN`: de ce nu am pus nicio parolă
+GitHub creează automat, **pentru fiecare rulare**, o cheie temporară (`secrets.GITHUB_TOKEN`), care expiră la finalul rulării. Drepturile ei sunt exact cele din `permissions:`. Deci:
+- nu există nicio parolă salvată în cod sau în setări;
+- chiar dacă cheia ar apărea undeva, după câteva minute nu mai e bună de nimic.
+
+### De ce două etichete
+- **`latest`**: comod (*„dă-mi ultima versiune”*), dar se mută la fiecare push.
+- **`sha-75d2fb5`**: nu se schimbă niciodată și arată **exact ce cod** rulează. Dacă versiunea nouă are o problemă, pornesc imaginea veche cu eticheta ei, adică **rollback** în câteva secunde, fără recompilare.
+
+### Verificat
+Imaginea descărcată din ghcr.io a pornit pe portul 8083, legată de baza reală (rețeaua `posture-api_default`): `/actuator/health` → `UP`, `/api/stats/daily?date=2026-12-22` → 556 s, 28.1%. Eticheta `org.opencontainers.image.revision` din imagine = hash-ul commit-ului.
+
+### Întrebări de interviu — CD și registry
+
+| Întrebare | Răspuns scurt |
+|---|---|
+| Ce e un container registry? | un „depozit” de imagini Docker de unde serverele le descarcă (`docker pull`): Docker Hub, GitHub Container Registry, AWS ECR |
+| Ce face partea de CD la tine? | după ce testele și ShellCheck trec pe `main`, imaginea e publicată automat în ghcr.io cu `latest` și cu hash-ul commit-ului |
+| Cum te autentifici în registry din pipeline? | cu `GITHUB_TOKEN`, cheie temporară per rulare, cu drepturi limitate de `permissions: packages: write`; nicio parolă salvată |
+| De ce nu publici la pull request? | codul din PR nu e încă revizuit/acceptat; doar îl verific. Pe `main` ajunge doar cod acceptat |
+| Cum faci rollback? | pornesc imaginea cu eticheta `sha-...` a versiunii anterioare; nu recompilez nimic |
+| De ce să nu folosești doar `latest` în producție? | nu știi exact ce versiune rulează și se poate schimba sub tine; în producție se folosește o etichetă fixă (sha sau versiune) |
+| Continuous Delivery vs Deployment, la tine? | acum am **Delivery**: imaginea e gata de lansat oricând. **Deployment** (pornire automată pe server) vine la AWS |

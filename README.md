@@ -6,7 +6,7 @@ Server REST în **Java (Spring Boot)** pentru proiectul [posture-monitor-ml](htt
 
 Aplicația de pe laptop (Python) recunoaște postura din camera web. Acest server **primește evenimentele** de la ea, le **salvează** în PostgreSQL și **calculează statistici** (de exemplu: „azi ai stat cocoșat 47 de minute, adică 24% din timp”).
 
-> **Stadiu:** Zilele 0–20 ✅ — **CI cu GitHub Actions**: la fiecare push rulează automat testele, ShellCheck și build-ul imaginii Docker ([.github/workflows/ci.yml](.github/workflows/ci.yml)).
+> **Stadiu:** Zilele 0–21 ✅ — **CI/CD cu GitHub Actions**: la fiecare push rulează automat testele, ShellCheck și build-ul imaginii Docker ([.github/workflows/ci.yml](.github/workflows/ci.yml)); dacă totul trece, imaginea e **publicată automat** în GitHub Container Registry: `docker pull ghcr.io/vantohi923/posture-api`.
 >
 > Pe lângă asta: API complet (sesiuni, evenimente, statistici, setări), erori clare, **20 de teste** care trec, schema bazei scrisă de mână în SQL (Flyway: constrângeri, indecși, view), statistici calculate în SQL (`GROUP BY`), 23 de interogări de exersat în [sql/interogari.sql](sql/interogari.sql), **scripturi bash** pentru pornire/oprire, backup, raport și monitorizare ([scripts/](scripts/)), serverul rulează în Docker fără root și se oprește curat la `SIGTERM`, Swagger, Docker, CORS pentru [posture-dashboard](https://github.com/vantohi923/posture-dashboard) (React); `app.py` din proiectul ML trimite deja datele. Urmează: securitate (cheie API) și deploy pe AWS.
 
@@ -210,6 +210,18 @@ docker exec -it posture-db psql -U posture -d posture
 
 Fiecare script are `-h` / `help`. Folderele `backups/` și `logs/` nu intră în Git (conțin date).
 
+**Din imaginea publicată** (fără cod sursă, fără Java, fără Maven; doar Docker), cu baza pornită de `docker compose up -d`:
+
+```bash
+docker pull ghcr.io/vantohi923/posture-api:latest
+docker run --rm -p 8083:8080 --network posture-api_default \
+  -e DB_URL=jdbc:postgresql://postgres:5432/posture \
+  ghcr.io/vantohi923/posture-api:latest
+# -> http://localhost:8083/actuator/health
+```
+
+În loc de `latest` poate fi o versiune exactă, de ex. `sha-75d2fb5` (lista: pagina repository-ului → **Packages**).
+
 Oprire: `Ctrl + C` pentru server, `docker compose down` pentru baza de date (datele rămân salvate în volumul `posture-data`).
 
 > Portul bazei de date e **5433**, nu 5432 (implicit), pentru că 5432 e folosit de alt proiect pe același calculator.
@@ -241,7 +253,7 @@ Oprire: `Ctrl + C` pentru server, `docker compose down` pentru baza de date (dat
 | **18** | `monitor.sh` cu `trap`; oprire curată la `SIGTERM`; Docker fără root; `healthcheck`; LF în `.gitattributes`; ShellCheck | semnale (`SIGINT`, `SIGTERM`, `SIGKILL`), PID, procese în fundal, utilizatori și permisiuni | ✅ |
 | **19** | **CI** cu GitHub Actions: la fiecare push, testele Java (`mvnw verify`) și scripturile bash (`bash -n`, ShellCheck, bitul `x`), în paralel | ce e CI, fișier YAML, `on`, `jobs`, `steps`, `runs-on`, `uses` vs `run`, cache Maven, `permissions`, `concurrency` | ✅ |
 | **20** | jobul **Docker**: construiește imaginea doar dacă testele trec și verifică că nu rulează ca root; insigna „CI passing” în README | `needs` (ordinea joburilor), Buildx, cache pentru straturi, `if: failure()`, artefacte | ✅ |
-| *urmează* | **21**: imaginea publicată automat în GitHub Container Registry (ghcr.io) | CD, registry de imagini, `GITHUB_TOKEN`, tag-uri | ⬜ |
+| **21** | **CD**: după teste și ShellCheck, imaginea e publicată automat în **GitHub Container Registry** (`ghcr.io/vantohi923/posture-api`), cu etichetele `latest` și `sha-<commit>`; verificat: descărcată și pornită pe alt port, legată de baza reală | CI vs CD, registry de imagini, `GITHUB_TOKEN`, `permissions: packages: write`, tag-uri, rollback | ✅ |
 | *urmează* | **22**: protecție cu cheie API (secret în variabilă de mediu) | securitate, secrete | ⬜ |
 | *urmează* | **23–25**: AWS: EC2 (Linux + Docker Compose + nginx + HTTPS), deploy din GitHub Actions cu OIDC, Budget | cloud, IAM, Security Groups | ⬜ |
 
@@ -274,7 +286,8 @@ Oprire: `Ctrl + C` pentru server, `docker compose down` pentru baza de date (dat
 | Flyway | — | schema bazei în fișiere `.sql` versionate (migrări) |
 | Bash + utilitare Linux | — | scripturi de operare: `grep`, `awk`, `sort`, `curl`, `pg_dump`, `gzip`, `cron`, `trap` |
 | ShellCheck | — | verificarea automată a scripturilor bash |
-| GitHub Actions | — | CI: teste, ShellCheck și build Docker la fiecare push |
+| GitHub Actions | — | CI/CD: teste, ShellCheck, build Docker și publicarea imaginii la fiecare push |
+| GitHub Container Registry (ghcr.io) | — | locul unde e publicată imaginea Docker |
 | Validation | — | verificarea datelor primite (`@NotNull`, `@Pattern`, `@Positive`) |
 | Actuator | — | `/actuator/health`, util la deploy |
 | springdoc-openapi | 3.3.0 | Swagger UI |
