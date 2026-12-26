@@ -579,3 +579,72 @@ Testat: în container, `id` → `uid=999(posture)`, iar `touch /etc/x` → `Perm
 | De ce `set -o pipefail`? | ca un pipe să eșueze dacă **orice** comandă din el eșuează, nu doar ultima |
 | Ce e `/bin/bash^M: bad interpreter`? | scriptul are terminații de rând Windows (CRLF); se repară cu `dos2unix` sau `.gitattributes` |
 | Ce ai făcut la Sisteme de Operare? | bash (lab. 2–5), apeluri sistem pentru fișiere (6), procese `fork`/`exec`/`wait` (7), semnale (8), semafoare (9), pipe-uri și FIFO (10), cozi de mesaje (11), memorie partajată (12). În proiect am aplicat direct partea de bash, procese și semnale |
+
+---
+
+## 10. CI cu GitHub Actions (Zilele 19–20)
+
+### Ce e CI, pe scurt
+**CI (Continuous Integration)** = la fiecare `git push`, un server verifică **automat** că proiectul încă merge: compilează, rulează testele, construiește imaginea. Dacă ceva pică, aflu imediat, nu după o săptămână.
+
+GitHub Actions e serviciul de CI al GitHub-ului (gratuit pentru repository-uri publice). Totul e descris într-un singur fișier: [.github/workflows/ci.yml](.github/workflows/ci.yml).
+
+> **CI vs CD:** CI = *verific* codul automat. CD (Continuous Delivery/Deployment) = *livrez* automat (public imaginea, pun aplicația pe server). Zilele 19–20 sunt CI; Ziua 21 începe partea de CD.
+
+### Cum arată pipeline-ul
+
+```mermaid
+flowchart LR
+    P["git push"] --> T["teste<br/>mvnw verify"]
+    P --> S["scripturi<br/>bash -n + ShellCheck"]
+    T -- "needs: teste" --> D["docker<br/>build + verific non-root"]
+```
+
+- **teste** și **scripturi** rulează **în paralel**, pe mașini Ubuntu separate.
+- **docker** pornește doar dacă **teste** a trecut (`needs: teste`): nu are sens să construiesc o imagine din cod stricat.
+
+### Cuvintele din fișierul YAML
+
+| Cuvânt | Ce înseamnă |
+|---|---|
+| `on:` | **când** rulează: `push` pe `main`, `pull_request`, `workflow_dispatch` (buton manual) |
+| `jobs:` | grupurile de pași; fiecare job are **mașina lui**, curată |
+| `runs-on: ubuntu-latest` | pe ce sistem rulează (Linux) |
+| `steps:` | pașii, în ordine; dacă unul pică, restul se opresc |
+| `uses:` | folosesc o **acțiune** gata făcută (ex. `actions/setup-java@v5` instalează Java) |
+| `run:` | rulez o **comandă** de shell, exact ca în terminal |
+| `with:` | parametrii unei acțiuni (ex. `java-version: '17'`) |
+| `needs:` | jobul așteaptă alt job și pornește doar dacă acela a trecut |
+| `if: failure()` | pasul rulează doar dacă ceva a picat (salvez rapoartele testelor) |
+| `permissions: contents: read` | pipeline-ul poate doar **citi** codul: drepturi minime, ca la Docker fără root |
+| `concurrency` | două push-uri rapide → rularea veche se anulează, nu irosesc minute |
+| `timeout-minutes` | dacă ceva se blochează, jobul se oprește singur |
+
+### De ce merge fără PostgreSQL în CI
+Testele folosesc **H2 în memorie** (`src/test/resources/application.properties`), în modul compatibil PostgreSQL. Deci pe mașina de CI ajunge doar Java, fără bază de date. Mai simplu și mai rapid.
+
+### Cache
+- `cache: maven` la `setup-java`: dependențele descărcate (folderul `~/.m2`) se păstrează între rulări → a doua rulare e mult mai rapidă.
+- `cache-from/cache-to: type=gha` la Docker: straturile imaginii se păstrează; dacă nu s-a schimbat `pom.xml`, pasul `dependency:go-offline` nu se mai repetă.
+
+### Verificarea din Ziua 18, făcută automat
+Ultimul pas pornește imaginea și rulează `id -un`. Dacă răspunsul nu e `posture`, pipeline-ul pică. Adică dacă cineva șterge din greșeală `USER posture` din `Dockerfile`, aflu imediat.
+
+### Unde văd rezultatul
+- tab-ul **Actions** din repository: fiecare rulare, fiecare pas, cu tot ce a afișat;
+- lângă fiecare commit: ✅ sau ❌;
+- insigna **CI passing** de sus din README.
+
+### Întrebări de interviu — CI/CD
+
+| Întrebare | Răspuns scurt |
+|---|---|
+| Ce e CI? | la fiecare push, codul e compilat și testat automat pe un server curat; greșelile se văd imediat, nu la integrare |
+| CI vs CD? | CI verifică; CD livrează automat (publicare imagine, deploy). Continuous **Delivery** = gata de lansat cu un click; Continuous **Deployment** = se lansează singur |
+| Ce rulează pipeline-ul tău? | 3 joburi: testele Java (20), verificarea scripturilor bash cu ShellCheck, build-ul imaginii Docker + verificarea că nu rulează ca root |
+| De ce `needs`? | ordinea: imaginea se construiește doar dacă testele au trecut |
+| De ce `npm ci` / `mvnw` și nu ce am instalat eu? | pe server totul pornește de la zero, cu versiunile fixate în proiect; „la mine merge” nu mai e o scuză |
+| Cum faci pipeline-ul mai rapid? | cache pentru dependențe și straturi Docker, joburi în paralel, anulez rulările vechi |
+| Unde ții parolele în CI? | în **GitHub Secrets** (criptate, nu apar în loguri), niciodată în cod sau în YAML. În acest pipeline nu am nevoie de niciuna |
+| De ce `permissions: contents: read`? | principiul celui mai mic privilegiu: dacă o acțiune externă ar fi compromisă, n-ar putea modifica repository-ul |
+| Ai folosit Jenkins / GitLab CI? | nu, dar ideile sunt aceleași: trigger, joburi, pași, artefacte, secrete; diferă doar sintaxa fișierului |

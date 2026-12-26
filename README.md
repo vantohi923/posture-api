@@ -1,10 +1,14 @@
 # posture-api
 
+[![CI](https://github.com/vantohi923/posture-api/actions/workflows/ci.yml/badge.svg)](https://github.com/vantohi923/posture-api/actions/workflows/ci.yml)
+
 Server REST în **Java (Spring Boot)** pentru proiectul [posture-monitor-ml](https://github.com/vantohi923/posture-monitor-ml).
 
 Aplicația de pe laptop (Python) recunoaște postura din camera web. Acest server **primește evenimentele** de la ea, le **salvează** în PostgreSQL și **calculează statistici** (de exemplu: „azi ai stat cocoșat 47 de minute, adică 24% din timp”).
 
-> **Stadiu:** Zilele 0–18 ✅ — API complet (sesiuni, evenimente, statistici, setări), erori clare, **20 de teste** care trec, schema bazei scrisă de mână în SQL (Flyway: constrângeri, indecși, view), statistici calculate în SQL (`GROUP BY`), 23 de interogări de exersat în [sql/interogari.sql](sql/interogari.sql), **scripturi bash** pentru pornire/oprire, backup, raport și monitorizare ([scripts/](scripts/)), serverul rulează în Docker fără root și se oprește curat la `SIGTERM`, Swagger, Docker, CORS pentru [posture-dashboard](https://github.com/vantohi923/posture-dashboard) (React); `app.py` din proiectul ML trimite deja datele. Urmează: securitate (cheie API) și deploy pe AWS.
+> **Stadiu:** Zilele 0–20 ✅ — **CI cu GitHub Actions**: la fiecare push rulează automat testele, ShellCheck și build-ul imaginii Docker ([.github/workflows/ci.yml](.github/workflows/ci.yml)).
+>
+> Pe lângă asta: API complet (sesiuni, evenimente, statistici, setări), erori clare, **20 de teste** care trec, schema bazei scrisă de mână în SQL (Flyway: constrângeri, indecși, view), statistici calculate în SQL (`GROUP BY`), 23 de interogări de exersat în [sql/interogari.sql](sql/interogari.sql), **scripturi bash** pentru pornire/oprire, backup, raport și monitorizare ([scripts/](scripts/)), serverul rulează în Docker fără root și se oprește curat la `SIGTERM`, Swagger, Docker, CORS pentru [posture-dashboard](https://github.com/vantohi923/posture-dashboard) (React); `app.py` din proiectul ML trimite deja datele. Urmează: securitate (cheie API) și deploy pe AWS.
 
 Explicația fiecărei clase, pe înțelesul unui începător: **[COD_EXPLICAT.md](COD_EXPLICAT.md)**.
 
@@ -235,8 +239,11 @@ Oprire: `Ctrl + C` pentru server, `docker compose down` pentru baza de date (dat
 | **16** | `backup.sh` + `restore.sh`: `pg_dump` comprimat, păstrarea ultimelor N copii, `cron` | `getopts`, pipe-uri, `gzip`, `date`, `chmod 600/700`, `set -o pipefail`, confirmare cu `read` | ✅ |
 | **17** | `raport.sh`: raport din CSV doar cu unelte Linux | `grep -E` (regex), `awk`, `cut`, `sort`, `uniq -c`, `head`, `wc`, stdin, `mktemp` | ✅ |
 | **18** | `monitor.sh` cu `trap`; oprire curată la `SIGTERM`; Docker fără root; `healthcheck`; LF în `.gitattributes`; ShellCheck | semnale (`SIGINT`, `SIGTERM`, `SIGKILL`), PID, procese în fundal, utilizatori și permisiuni | ✅ |
-| *urmează* | protecție cu cheie API, apoi JWT | securitate | ⬜ |
-| *urmează* | deploy pe AWS (ECR + ECS/App Runner + RDS), GitHub Actions | cloud, CI/CD | ⬜ |
+| **19** | **CI** cu GitHub Actions: la fiecare push, testele Java (`mvnw verify`) și scripturile bash (`bash -n`, ShellCheck, bitul `x`), în paralel | ce e CI, fișier YAML, `on`, `jobs`, `steps`, `runs-on`, `uses` vs `run`, cache Maven, `permissions`, `concurrency` | ✅ |
+| **20** | jobul **Docker**: construiește imaginea doar dacă testele trec și verifică că nu rulează ca root; insigna „CI passing” în README | `needs` (ordinea joburilor), Buildx, cache pentru straturi, `if: failure()`, artefacte | ✅ |
+| *urmează* | **21**: imaginea publicată automat în GitHub Container Registry (ghcr.io) | CD, registry de imagini, `GITHUB_TOKEN`, tag-uri | ⬜ |
+| *urmează* | **22**: protecție cu cheie API (secret în variabilă de mediu) | securitate, secrete | ⬜ |
+| *urmează* | **23–25**: AWS: EC2 (Linux + Docker Compose + nginx + HTTPS), deploy din GitHub Actions cu OIDC, Budget | cloud, IAM, Security Groups | ⬜ |
 
 ---
 
@@ -267,6 +274,7 @@ Oprire: `Ctrl + C` pentru server, `docker compose down` pentru baza de date (dat
 | Flyway | — | schema bazei în fișiere `.sql` versionate (migrări) |
 | Bash + utilitare Linux | — | scripturi de operare: `grep`, `awk`, `sort`, `curl`, `pg_dump`, `gzip`, `cron`, `trap` |
 | ShellCheck | — | verificarea automată a scripturilor bash |
+| GitHub Actions | — | CI: teste, ShellCheck și build Docker la fiecare push |
 | Validation | — | verificarea datelor primite (`@NotNull`, `@Pattern`, `@Positive`) |
 | Actuator | — | `/actuator/health`, util la deploy |
 | springdoc-openapi | 3.3.0 | Swagger UI |
