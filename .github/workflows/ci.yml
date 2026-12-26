@@ -1,6 +1,7 @@
 # Ziua 19-20: CI (Continuous Integration) cu GitHub Actions.
 # La fiecare push sau pull request, GitHub pornește o mașină Linux (Ubuntu) curată și verifică
 # automat proiectul: testele Java, scripturile bash și imaginea Docker.
+# Ziua 21 (CD): dacă totul trece pe main, imaginea e publicată în ghcr.io (GitHub Container Registry).
 # Dacă ceva pică, commit-ul primește un X roșu, iar eu primesc e-mail.
 
 name: CI
@@ -82,32 +83,86 @@ jobs:
           done
           echo "Toate scripturile sunt executabile"
 
-  # ---------- Job 3: imaginea Docker ----------
-  # needs = pornește DOAR dacă testele au trecut (nu construiesc o imagine din cod stricat)
+  # ---------- Job 3: imaginea Docker (Ziua 20) + publicarea ei (Ziua 21) ----------
+  # needs = pornește DOAR dacă testele ȘI scripturile au trecut (nu public o imagine din cod stricat)
   docker:
     name: Imaginea Docker
     runs-on: ubuntu-latest
-    needs: teste
+    needs: [teste, scripturi]
     timeout-minutes: 15
+    # Doar ACEST job primește în plus dreptul de a publica pachete (imagini) în ghcr.io
+    permissions:
+      contents: read
+      packages: write
+    # true doar la un push pe main; la pull request doar construiesc și verific, nu public nimic
+    env:
+      PUBLIC: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
     steps:
       - uses: actions/checkout@v5
 
       # Buildx = constructorul modern de imagini Docker (știe de cache)
       - uses: docker/setup-buildx-action@v3
 
+      # 1) Construiesc imaginea și o păstrez local, ca s-o pot verifica
       - name: Construiesc imaginea
         uses: docker/build-push-action@v6
         with:
           context: .
-          push: false                 # deocamdată doar verific că se construiește (Ziua 21: publicare)
           load: true                  # o păstrez local, ca s-o pot testa la pasul următor
           tags: posture-api:ci
           cache-from: type=gha        # cache-ul straturilor Docker, salvat de GitHub
           cache-to: type=gha,mode=max
 
-      # Verific ce am făcut în Ziua 18: în imagine, serverul NU rulează ca root
+      # 2) Verific ce am făcut în Ziua 18: în imagine, serverul NU rulează ca root
       - name: Verific că imaginea nu rulează ca root
         run: |
           user=$(docker run --rm --entrypoint id posture-api:ci -un)
           echo "Utilizator în container: $user"
           test "$user" = "posture"
+
+      # ----- Ziua 21: CD, publicarea imaginii în GitHub Container Registry -----
+
+      # 3) Numele și etichetele (tag-urile) imaginii:
+      #    ghcr.io/vantohi923/posture-api:latest      -> mereu ultima versiune de pe main
+      #    ghcr.io/vantohi923/posture-api:sha-cb9e9b3 -> exact codul din acel commit (pentru rollback)
+      - name: Aleg etichetele imaginii
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=raw,value=latest
+            type=sha,prefix=sha-
+
+      # 4) Login în ghcr.io cu GITHUB_TOKEN: o cheie TEMPORARĂ, creată automat de GitHub
+      #    pentru fiecare rulare și ștearsă la final. Nu am salvat nicio parolă nicăieri.
+      - name: Login în GitHub Container Registry
+        if: env.PUBLIC == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # 5) Public imaginea. Straturile vin din cache (pasul 1), deci nu se compilează din nou.
+      - name: Public imaginea
+        if: env.PUBLIC == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}   # leagă imaginea de acest repository
+          cache-from: type=gha
+
+      # 6) Scriu pe pagina rulării ce s-a publicat și cum se descarcă
+      - name: Rezumat
+        if: env.PUBLIC == 'true'
+        run: |
+          {
+            echo "### Imagine publicată"
+            echo '```'
+            echo "${{ steps.meta.outputs.tags }}"
+            echo '```'
+            echo "Descărcare: \`docker pull ghcr.io/${{ github.repository }}:latest\`"
+          } >> "$GITHUB_STEP_SUMMARY"
