@@ -1,2 +1,7 @@
 /mvnw text eol=lf
 *.cmd text eol=crlf
+
+# Ziua 18: scripturile se salvează MEREU cu terminația de rând Linux (LF), chiar dacă le editez pe Windows.
+# Cu terminația Windows (CRLF), pe Linux apare eroarea:  /bin/bash^M: bad interpreter
+*.sh       text eol=lf
+Dockerfile text eol=lf

@@ -31,3 +31,7 @@ build/
 
 ### VS Code ###
 .vscode/
+
+# Ziua 16-18: copiile bazei de date si logurile scripturilor (contin date personale, nu intra in Git)
+backups/
+logs/

@@ -411,3 +411,171 @@ Testele rulează pe H2 în modul PostgreSQL (`MODE=PostgreSQL`), cu **aceleași*
 | Ce e SQL injection și cum îl eviți? | text de la utilizator lipit în SQL care schimbă comanda; îl eviți cu parametri (`:from`, `?`), niciodată cu `"... WHERE x = '" + text + "'"` |
 | Ce e problema N+1? | 1 interogare pentru listă + câte 1 pentru fiecare element (ex. perioadele fiecărei sesiuni); o rezolvi cu `JOIN` sau cu un view ca `session_summary` |
 | Ce ai folosit la facultate vs în proiect? | la facultate MariaDB și Oracle (SQL*Plus, schema HR); în proiect PostgreSQL. Aceleași concepte, mici diferențe: `NVL` → `COALESCE`, `MINUS` → `EXCEPT`, secvențe → `IDENTITY` |
+
+---
+
+## 9. Linux (Zilele 15–18)
+
+Ce am făcut, pe scurt: **scripturi bash** cu care pornesc, opresc, verific, salvez și analizez sistemul, plus **procese și semnale** aplicate pe serverul real. Stilul e cel din laboratoarele de Sisteme de Operare: `show_help`, validare cu expresii regulate, `[ERROR] ... >&2`, `case`, funcții, `trap`.
+
+Le rulezi în **Git Bash** pe Windows sau în orice terminal Linux. Pe serverul de la AWS vor rula la fel.
+
+### Ziua 15 — `posture.sh`: un script cu subcomenzi
+
+```bash
+./scripts/posture.sh status
+./scripts/posture.sh logs 100
+./scripts/posture.sh export | ./scripts/raport.sh
+```
+
+| Bucată din script | Ce face | Laborator |
+|---|---|---|
+| `#!/bin/bash` (shebang) | prima linie: cu ce program se rulează fișierul | 3 |
+| `cd "$(dirname "$0")/.."` | `$0` = calea scriptului; mă mut în folderul proiectului, oriunde aș fi | 3 |
+| `$#`, `$1`, `shift`, `"$@"` | numărul de argumente, primul argument, scot primul, toate argumentele | 3–4 |
+| `case "$command" in start) ... ;; esac` | aleg ce fac după argument (ca `switch`) | 4 |
+| `[[ "$lines" =~ ^[0-9]+$ ]]` | validez cu o expresie regulată | 2, 4 |
+| `echo "[ERROR] ..." >&2` | erorile merg pe **stderr**, datele pe **stdout**; așa `export > fisier.csv` nu conține mesaje de eroare | 2 |
+| `exit 1` / `exit 0` | **cod de ieșire**: 0 = succes, altceva = eroare. Alte scripturi (sau `cron`, `&&`) se bazează pe el | 3 |
+| `command -v docker > /dev/null 2>&1` | verific că o comandă există; arunc tot ce afișează (`/dev/null`) | 2 |
+| `while ! is_api_up; do sleep 2; done` | buclă de așteptare, cu limită de timp | 4 |
+| `docker top posture-api` | procesele din container (ca `ps`) | 7 |
+
+### Ziua 16 — backup, restaurare, `cron`
+
+```bash
+./scripts/backup.sh -k 7                     # păstrez ultimele 7 copii
+./scripts/restore.sh backups/posture_....sql.gz   # le verific într-o bază separată
+```
+
+- **`getopts "d:k:h"`**: opțiunile de tip `-k 7`. Litera urmată de `:` primește o valoare (`$OPTARG`).
+- **Pipe:** `pg_dump | gzip > fisier.sql.gz`. Ieșirea lui `pg_dump` devine intrarea lui `gzip`, fără fișier intermediar.
+- **`set -o pipefail`:** fără el, codul de ieșire al unui pipe e doar al **ultimei** comenzi (`gzip`, care reușește mereu). Cu el, dacă `pg_dump` eșuează, aflu.
+- **`[ -s fisier ]`** (există și nu e gol) și **`gzip -t`** (arhiva nu e coruptă): verific copia înainte să spun „OK”.
+- **Permisiuni:** `chmod 700 backups/` (`rwx------`) și `chmod 600 copie` (`rw-------`). Copiile conțin datele mele, deci doar proprietarul le poate citi. Pe Windows/NTFS nu se vede efectul, pe Linux da.
+- **Rotire:** `ls -1t | tail -n +8` = toate copiile în afară de cele mai noi 7, care apoi se șterg.
+- **`tee -a backup.log`:** scrie mesajul și pe ecran, și la finalul fișierului de log.
+- **`restore.sh`:** implicit refac copia într-o bază **nouă** (`posture_restore`), ca să verific datele fără risc. Pentru baza reală cer să scrii `DA` (`read -r -p`). Numele bazei e validat cu regex, pentru că ajunge în SQL.
+
+**`cron`** = programul Linux care rulează comenzi la ore fixe. Linia din `crontab -e`:
+
+```
+0 3 * * *  /home/posture/posture-api/scripts/backup.sh >> /home/posture/backup-cron.log 2>&1
+│ │ │ │ │
+│ │ │ │ └─ zi din săptămână (0-7, * = oricare)
+│ │ │ └─── lună
+│ │ └───── zi din lună
+│ └─────── ora (3)
+└───────── minutul (0)         -> în fiecare noapte la 03:00
+```
+
+`2>&1` = și erorile (stderr) merg în același fișier ca restul (stdout).
+
+### Ziua 17 — `raport.sh`: procesare de text
+
+Scriptul e un **filtru**: citește de la stdin sau dintr-un fișier și scrie la stdout, ca `grep` sau `sort`. De aceea merge în pipe:
+
+```bash
+./scripts/posture.sh export | ./scripts/raport.sh -z 2026-12-22
+```
+
+| Comandă | Ce face în raport |
+|---|---|
+| `tail -n +2` | sare peste antetul CSV |
+| `grep -E '^[0-9]+,(drept\|cocosat\|aplecat),...$'` | păstrează doar liniile valide (regex extins) |
+| `grep -F ",2026-12-22"` | doar ziua cerută (`-F` = text fix, nu regex) |
+| `cut -d, -f1 \| sort -u \| wc -l` | câte sesiuni diferite (coloana 1, valori unice, numărate) |
+| `awk -F, '{ sec[$2] += $4 } END { ... }'` | sume pe fiecare postură (tablouri asociative, `END` după ultima linie) |
+| `sort -t, -k4,4nr \| head -n 3` | top 3 după coloana 4, numeric, descrescător |
+| `sort \| uniq -c \| sort -nr` | numără aparițiile fiecărei perechi, cele mai dese primele |
+| `mktemp` + `trap 'rm -f "$tmp"' EXIT` | fișier temporar cu nume unic, șters automat la ieșire |
+
+### Ziua 18 — procese, semnale, utilizatori
+
+**Semnale** (lab. 8). Un semnal e o „întrerupere software” trimisă unui proces:
+
+| Semnal | Nr. | Cine îl trimite | Poate fi prins? |
+|---|---|---|---|
+| `SIGINT` | 2 | `Ctrl + C` | da |
+| `SIGTERM` | 15 | `kill PID`, `docker stop`, `systemctl stop` | da: „te rog, oprește-te” |
+| `SIGKILL` | 9 | `kill -9 PID`, Docker după `stop_grace_period` | **nu**: nucleul oprește procesul pe loc |
+
+**`monitor.sh` prinde semnalele cu `trap`:**
+
+```bash
+trap 'on_signal SIGINT' INT
+trap 'on_signal SIGTERM' TERM
+...
+sleep "$interval" &      # sleep în fundal; $! = PID-ul lui
+sleep_pid=$!
+wait "$sleep_pid"        # wait poate fi întrerupt imediat de semnal
+```
+
+Testat: `./scripts/monitor.sh &`, apoi `kill -TERM <PID>`. Scriptul afișează „am primit semnalul SIGTERM”, rezumatul (verificări, eșecuri) și iese cu codul 0. Cu `kill -9` s-ar opri fără rezumat. `$$` = PID-ul scriptului.
+
+**Serverul Java la `SIGTERM`** (`server.shutdown=graceful`):
+
+```
+docker stop posture-api
+  -> Docker trimite SIGTERM procesului cu PID 1 din container (java)
+  -> Spring: „Commencing graceful shutdown” (nu mai primește cereri noi, le termină pe cele începute)
+  -> închide conexiunile la PostgreSQL („HikariPool-1 - Shutdown completed”)
+  -> procesul iese cu codul 143 = 128 + 15 (15 = SIGTERM)
+dacă nu se oprește în 30 s (stop_grace_period) -> SIGKILL, cod 137 = 128 + 9
+```
+
+Testat: s-a oprit curat în 0,6 s, cu codul 143. În `Dockerfile`, `ENTRYPOINT ["java", "-jar", "app.jar"]` (forma cu paranteze) face ca **java să fie PID 1** și să primească semnalul direct. Cu forma `ENTRYPOINT java -jar app.jar`, semnalul ar ajunge la `/bin/sh`, nu la java.
+
+**Utilizatori și permisiuni:**
+
+```dockerfile
+RUN groupadd --system posture && useradd --system --gid posture --no-create-home posture
+COPY --from=build --chown=posture:posture /app/target/*.jar app.jar
+RUN chmod 440 app.jar      # r--r----- : proprietarul și grupul citesc, nimeni nu scrie
+USER posture
+```
+
+Testat: în container, `id` → `uid=999(posture)`, iar `touch /etc/x` → `Permission denied`. Dacă cineva ar găsi o breșă în aplicație, ar avea drepturile utilizatorului `posture`, nu pe ale lui root.
+
+**Alte lucruri mici, dar întrebate:**
+- **`healthcheck` cu `pg_isready`** + `depends_on: condition: service_healthy`: serverul pornește abia când baza **primește conexiuni**, nu doar când containerul a pornit.
+- **`.gitattributes` cu `*.sh text eol=lf`:** pe Windows liniile se termină cu `\r\n` (CRLF), pe Linux cu `\n` (LF). Un script cu CRLF dă pe Linux eroarea `/bin/bash^M: bad interpreter`.
+- **`chmod +x`** (bitul de execuție) e salvat și în Git (`100755`), ca `./scripts/posture.sh` să meargă direct după `git clone`.
+- **ShellCheck:** verifică automat scripturile bash (ghilimele uitate, variabile nefolosite...). Toate scripturile trec, cu o excepție explicată în comentariu.
+
+### Comenzi Linux de știut pentru interviu
+
+| Ce vrei | Comanda |
+|---|---|
+| unde sunt, ce fișiere am (cu permisiuni) | `pwd`, `ls -la` |
+| caut un fișier / un text în fișiere | `find . -name "*.log"`, `grep -rn "ERROR" logs/` |
+| urmăresc un log în timp real | `tail -f app.log` |
+| procesele mele / unul anume | `ps aux`, `ps aux \| grep java`, `pgrep java` |
+| ce consumă CPU și memorie | `top` (sau `htop`), `free -h` |
+| spațiu pe disc / cât ocupă un folder | `df -h`, `du -sh backups/` |
+| cine ascultă pe portul 8080 | `ss -ltnp \| grep 8080` (sau `lsof -i :8080`) |
+| opresc un proces | `kill PID` (SIGTERM), `kill -9 PID` (SIGKILL, doar la nevoie) |
+| rulez în fundal / după ce ies din SSH | `comanda &`, `jobs`, `nohup comanda &` |
+| permisiuni și proprietar | `chmod 640 f`, `chmod +x s.sh`, `chown posture:posture f` |
+| servicii (systemd) | `systemctl status/start/stop/restart posture-api`, `journalctl -u posture-api -f` |
+| conectare la server, copiere fișiere | `ssh user@ip`, `scp f user@ip:/cale/` |
+| variabile de mediu | `echo $PATH`, `export DB_PASSWORD=...`, `env` |
+| testez un endpoint | `curl -s http://localhost:8080/actuator/health` |
+
+### Întrebări de interviu — Linux
+
+| Întrebare | Răspuns scurt |
+|---|---|
+| Ce înseamnă `chmod 640`? | 3 cifre = proprietar, grup, ceilalți; r=4, w=2, x=1. 6 = rw-, 4 = r--, 0 = ---, deci proprietarul citește și scrie, grupul doar citește, ceilalți nimic |
+| `kill` vs `kill -9`? | `kill` trimite SIGTERM: procesul poate face curat (termină cererile, închide conexiunile). `kill -9` = SIGKILL, oprire forțată, nu poate fi prins; doar dacă SIGTERM nu merge |
+| Ce e un proces? PID? | un program în execuție; PID = numărul lui unic. Procesul părinte creează copii (`fork`), copilul poate rula alt program (`exec`) |
+| Ce e un pipe? | `a \| b`: ieșirea lui `a` devine intrarea lui `b`, fără fișier intermediar (ex. `export \| raport.sh`) |
+| stdin, stdout, stderr? | descriptorii 0, 1, 2. `>` redirecționează stdout, `2>` stderr, `2>&1` stderr în același loc cu stdout |
+| Ce înseamnă codul de ieșire? | 0 = succes, altceva = eroare; îl vezi cu `echo $?`. 128 + N = oprit de semnalul N (143 = SIGTERM, 137 = SIGKILL) |
+| Cum vezi de ce nu pornește un serviciu? | `systemctl status x`, `journalctl -u x`, `docker logs x`, verific portul cu `ss -ltnp`, spațiul cu `df -h` |
+| De ce nu rulezi aplicația ca root? | principiul celui mai mic privilegiu: dacă aplicația e compromisă, atacatorul are doar drepturile utilizatorului ei |
+| Ce e `cron`? | serviciul care rulează comenzi la ore fixe; `crontab -e`, 5 câmpuri: minut, oră, zi, lună, zi din săptămână |
+| Cum ai face backup la o bază? | `pg_dump \| gzip` într-un fișier cu data în nume, verificat (`gzip -t`), păstrez ultimele N, rulat noaptea din `cron`, testat periodic cu restaurare |
+| De ce `set -o pipefail`? | ca un pipe să eșueze dacă **orice** comandă din el eșuează, nu doar ultima |
+| Ce e `/bin/bash^M: bad interpreter`? | scriptul are terminații de rând Windows (CRLF); se repară cu `dos2unix` sau `.gitattributes` |
+| Ce ai făcut la Sisteme de Operare? | bash (lab. 2–5), apeluri sistem pentru fișiere (6), procese `fork`/`exec`/`wait` (7), semnale (8), semafoare (9), pipe-uri și FIFO (10), cozi de mesaje (11), memorie partajată (12). În proiect am aplicat direct partea de bash, procese și semnale |

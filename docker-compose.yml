@@ -11,6 +11,12 @@ services:
       - "5433:5432"   # 5433 pe Windows (5432 e ocupat de alt proiect) -> 5432 în container
     volumes:
       - posture-data:/var/lib/postgresql/data
+    # Ziua 18: Docker verifică singur, la fiecare 5 s, că baza primește conexiuni (pg_isready)
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "posture", "-d", "posture"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   # Ziua 10: serverul Java, tot în Docker. Pornește doar cu:  docker compose --profile app up -d --build
   # (fără --profile app pornește doar baza de date, iar serverul îl rulez cu .\mvnw spring-boot:run)
@@ -19,7 +25,11 @@ services:
     container_name: posture-api
     profiles: ["app"]
     depends_on:
-      - postgres
+      postgres:
+        condition: service_healthy   # pornesc serverul abia după ce baza e gata, nu doar pornită
+    # Ziua 18: la „docker compose stop”, Docker trimite SIGTERM și așteaptă cel mult 30 s
+    # (Spring termină cererile începute), apoi trimite SIGKILL.
+    stop_grace_period: 30s
     environment:
       # În rețeaua Docker, baza de date se numește „postgres” și ascultă pe portul ei intern, 5432
       DB_URL: jdbc:postgresql://postgres:5432/posture

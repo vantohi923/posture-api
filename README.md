@@ -4,7 +4,7 @@ Server REST în **Java (Spring Boot)** pentru proiectul [posture-monitor-ml](htt
 
 Aplicația de pe laptop (Python) recunoaște postura din camera web. Acest server **primește evenimentele** de la ea, le **salvează** în PostgreSQL și **calculează statistici** (de exemplu: „azi ai stat cocoșat 47 de minute, adică 24% din timp”).
 
-> **Stadiu:** Zilele 0–14 ✅ — API complet (sesiuni, evenimente, statistici, setări), erori clare, **20 de teste** care trec, schema bazei scrisă de mână în SQL (Flyway: constrângeri, indecși, view), statistici calculate în SQL (`GROUP BY`), 23 de interogări de exersat în [sql/interogari.sql](sql/interogari.sql), Swagger, Docker, CORS pentru [posture-dashboard](https://github.com/vantohi923/posture-dashboard) (React); `app.py` din proiectul ML trimite deja datele. Urmează: securitate (cheie API) și deploy pe AWS.
+> **Stadiu:** Zilele 0–18 ✅ — API complet (sesiuni, evenimente, statistici, setări), erori clare, **20 de teste** care trec, schema bazei scrisă de mână în SQL (Flyway: constrângeri, indecși, view), statistici calculate în SQL (`GROUP BY`), 23 de interogări de exersat în [sql/interogari.sql](sql/interogari.sql), **scripturi bash** pentru pornire/oprire, backup, raport și monitorizare ([scripts/](scripts/)), serverul rulează în Docker fără root și se oprește curat la `SIGTERM`, Swagger, Docker, CORS pentru [posture-dashboard](https://github.com/vantohi923/posture-dashboard) (React); `app.py` din proiectul ML trimite deja datele. Urmează: securitate (cheie API) și deploy pe AWS.
 
 Explicația fiecărei clase, pe înțelesul unui începător: **[COD_EXPLICAT.md](COD_EXPLICAT.md)**.
 
@@ -85,6 +85,13 @@ src/main/resources/db/migration/                                (Flyway: schema 
 └── V3__view_rezumat_sesiuni.sql     VIEW session_summary (LEFT JOIN + GROUP BY + CASE)
 
 sql/interogari.sql                   23 de interogări de exersat, în ordinea laboratoarelor de BD
+
+scripts/                             (Linux / bash, în stilul laboratoarelor de Sisteme de Operare)
+├── posture.sh    start | stop | status | logs | errors | export   (comanda principală)
+├── backup.sh     pg_dump | gzip, păstrează ultimele N copii, log      (+ cron)
+├── restore.sh    reface baza dintr-o copie (implicit într-o bază separată)
+├── raport.sh     raport din CSV cu grep / awk / sort / uniq            (filtru: citește din pipe)
+└── monitor.sh    verifică serverul la fiecare N s; prinde SIGINT / SIGTERM cu trap
 
 src/test/java/com/vantohi/posture_api/
 ├── service/      SessionServiceTest, StatsServiceTest           (teste unitare, cu Mockito)
@@ -186,6 +193,19 @@ docker exec -it posture-db psql -U posture -d posture
 
 În `psql`: `\dt` (tabelele), `\d posture_events` (coloane, constrângeri, indecși), `\dv` (view-urile), `\q` (ieșire). Interogările de exersat sunt în [sql/interogari.sql](sql/interogari.sql).
 
+**Cu scripturile Linux** (în Git Bash pe Windows, sau în terminalul unui Linux / WSL):
+
+```bash
+./scripts/posture.sh start                        # baza + serverul în Docker; așteaptă până e gata
+./scripts/posture.sh status                       # containere, UP/DOWN, procesele din container
+./scripts/posture.sh export | ./scripts/raport.sh # raport în terminal, prin pipe
+./scripts/backup.sh -k 7                          # copie comprimată în backups/, păstrează ultimele 7
+./scripts/monitor.sh -i 5                         # verificare la 5 s; Ctrl+C = oprire curată, cu rezumat
+./scripts/posture.sh stop                         # SIGTERM -> Spring termină cererile, apoi se oprește
+```
+
+Fiecare script are `-h` / `help`. Folderele `backups/` și `logs/` nu intră în Git (conțin date).
+
 Oprire: `Ctrl + C` pentru server, `docker compose down` pentru baza de date (datele rămân salvate în volumul `posture-data`).
 
 > Portul bazei de date e **5433**, nu 5432 (implicit), pentru că 5432 e folosit de alt proiect pe același calculator.
@@ -211,6 +231,10 @@ Oprire: `Ctrl + C` pentru server, `docker compose down` pentru baza de date (dat
 | **12** | statisticile calculate în **SQL** (`GROUP BY`, `SUM`), endpoint `/api/stats/days` | `@Query(nativeQuery = true)`, parametri `:from`, agregare în bază, nu în Java | ✅ |
 | **13** | **VIEW** `session_summary` (`LEFT JOIN`) + `DELETE` sesiune în **tranzacție** | view-uri, `LEFT` vs `INNER JOIN`, `@Transactional`, COMMIT / ROLLBACK | ✅ |
 | **14** | 23 de interogări în `sql/interogari.sql` + 8 teste noi pentru partea de bază de date (20 în total) | subinterogări, `EXISTS`, `WITH`, `HAVING`, `EXCEPT`, `SAVEPOINT`, `EXPLAIN` | ✅ |
+| **15** | `scripts/posture.sh`: pornire, oprire, stare, loguri, export CSV | scripturi bash: argumente (`$1`, `$#`, `shift`), `case`, funcții, coduri de ieșire, `stdout` vs `stderr` | ✅ |
+| **16** | `backup.sh` + `restore.sh`: `pg_dump` comprimat, păstrarea ultimelor N copii, `cron` | `getopts`, pipe-uri, `gzip`, `date`, `chmod 600/700`, `set -o pipefail`, confirmare cu `read` | ✅ |
+| **17** | `raport.sh`: raport din CSV doar cu unelte Linux | `grep -E` (regex), `awk`, `cut`, `sort`, `uniq -c`, `head`, `wc`, stdin, `mktemp` | ✅ |
+| **18** | `monitor.sh` cu `trap`; oprire curată la `SIGTERM`; Docker fără root; `healthcheck`; LF în `.gitattributes`; ShellCheck | semnale (`SIGINT`, `SIGTERM`, `SIGKILL`), PID, procese în fundal, utilizatori și permisiuni | ✅ |
 | *urmează* | protecție cu cheie API, apoi JWT | securitate | ⬜ |
 | *urmează* | deploy pe AWS (ECR + ECS/App Runner + RDS), GitHub Actions | cloud, CI/CD | ⬜ |
 
@@ -225,6 +249,8 @@ Oprire: `Ctrl + C` pentru server, `docker compose down` pentru baza de date (dat
 | `exec format error` la pornirea PostgreSQL | imaginea s-a descărcat corupt când discul C: era plin | eliberat spațiu, folosit `postgres:17-alpine` |
 | `Syntax error ... AS [*]day` în teste | `day` e cuvânt rezervat în H2 | alias redenumit în `stat_day` |
 | baza veche avea deja tabelele (create de Hibernate) | Flyway vrea, implicit, o bază goală | `baseline-on-migrate=true`: baza veche e „la V1”, rulează doar V2 și V3; datele rămân |
+| `monitor.sh` arăta `DOWN` deși serverul mergea (Git Bash) | `curl -o /dev/null`: curl-ul de Windows nu știe ce e `/dev/null` | durata cererii citită din răspuns (`-w`), fără `/dev/null` |
+| un fișier scris pe Windows avea terminația `CRLF` | pe Linux: `/bin/bash^M: bad interpreter` | `.gitattributes`: `*.sh text eol=lf` |
 | testele ar fi avut nevoie de Docker | testele foloseau baza reală | în teste, bază **H2 în memorie** (`src/test/resources/application.properties`) |
 
 ---
@@ -239,6 +265,8 @@ Oprire: `Ctrl + C` pentru server, `docker compose down` pentru baza de date (dat
 | Spring Data JPA + Hibernate | — | lucrez cu obiecte Java, Spring scrie SQL-ul |
 | PostgreSQL | 17 (Docker) | baza de date |
 | Flyway | — | schema bazei în fișiere `.sql` versionate (migrări) |
+| Bash + utilitare Linux | — | scripturi de operare: `grep`, `awk`, `sort`, `curl`, `pg_dump`, `gzip`, `cron`, `trap` |
+| ShellCheck | — | verificarea automată a scripturilor bash |
 | Validation | — | verificarea datelor primite (`@NotNull`, `@Pattern`, `@Positive`) |
 | Actuator | — | `/actuator/health`, util la deploy |
 | springdoc-openapi | 3.3.0 | Swagger UI |
