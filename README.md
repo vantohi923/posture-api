@@ -6,9 +6,9 @@ Server REST în **Java (Spring Boot)** pentru proiectul [posture-monitor-ml](htt
 
 Aplicația de pe laptop (Python) recunoaște postura din camera web. Acest server **primește evenimentele** de la ea, le **salvează** în PostgreSQL și **calculează statistici** (de exemplu: „azi ai stat cocoșat 47 de minute, adică 24% din timp”).
 
-> **Stadiu:** Zilele 0–21 ✅ — **CI/CD cu GitHub Actions**: la fiecare push rulează automat testele, ShellCheck și build-ul imaginii Docker ([.github/workflows/ci.yml](.github/workflows/ci.yml)); dacă totul trece, imaginea e **publicată automat** în GitHub Container Registry: `docker pull ghcr.io/vantohi923/posture-api`.
+> **Stadiu:** Zilele 0–22 ✅ — **securitate**: scrierile (`POST`, `PUT`, `PATCH`, `DELETE`) cer o **cheie API** în headerul `X-API-Key` (altfel `401`), `/actuator/health` nu mai arată detalii. **CI/CD cu GitHub Actions**: la fiecare push rulează automat testele, ShellCheck și build-ul imaginii Docker ([.github/workflows/ci.yml](.github/workflows/ci.yml)); dacă totul trece, imaginea e **publicată automat** în GitHub Container Registry: `docker pull ghcr.io/vantohi923/posture-api`.
 >
-> Pe lângă asta: API complet (sesiuni, evenimente, statistici, setări), erori clare, **20 de teste** care trec, schema bazei scrisă de mână în SQL (Flyway: constrângeri, indecși, view), statistici calculate în SQL (`GROUP BY`), 23 de interogări de exersat în [sql/interogari.sql](sql/interogari.sql), **scripturi bash** pentru pornire/oprire, backup, raport și monitorizare ([scripts/](scripts/)), serverul rulează în Docker fără root și se oprește curat la `SIGTERM`, Swagger, Docker, CORS pentru [posture-dashboard](https://github.com/vantohi923/posture-dashboard) (React); `app.py` din proiectul ML trimite deja datele. Urmează: securitate (cheie API) și deploy pe AWS.
+> Pe lângă asta: API complet (sesiuni, evenimente, statistici, setări), erori clare, **26 de teste** care trec, schema bazei scrisă de mână în SQL (Flyway: constrângeri, indecși, view), statistici calculate în SQL (`GROUP BY`), 23 de interogări de exersat în [sql/interogari.sql](sql/interogari.sql), **scripturi bash** pentru pornire/oprire, backup, raport și monitorizare ([scripts/](scripts/)), serverul rulează în Docker fără root și se oprește curat la `SIGTERM`, Swagger, Docker, CORS pentru [posture-dashboard](https://github.com/vantohi923/posture-dashboard) (React); `app.py` din proiectul ML trimite deja datele. Urmează: deploy pe AWS.
 
 Explicația fiecărei clase, pe înțelesul unui începător: **[COD_EXPLICAT.md](COD_EXPLICAT.md)**.
 
@@ -126,6 +126,8 @@ Tabelele **nu** le mai creează Hibernate: le creează **Flyway** din fișierele
 
 ## Endpoint-urile
 
+> **Ziua 22:** tot ce **modifică** date (`POST`, `PUT`, `PATCH`, `DELETE`) cere headerul `X-API-Key: <cheia>`; fără el, sau cu o cheie greșită → `401 Unauthorized`. Citirile (`GET`) sunt libere. Cheia vine din variabila de mediu `API_KEY`; local, fără variabilă, e `cheie-locala-doar-pentru-dezvoltare`. În Swagger: butonul **Authorize**.
+
 | Metodă | URL | Ce face | Răspuns |
 |---|---|---|---|
 | `GET` | `/api/ping` | test rapid | `pong` |
@@ -141,7 +143,7 @@ Tabelele **nu** le mai creează Hibernate: le creează **Flyway** din fișierele
 | `GET` | `/api/stats/days?from=2027-01-04&to=2027-01-10` | aceleași statistici pentru fiecare zi din interval (max. 31), un singur `SELECT ... GROUP BY` | `200` / `400` |
 | `GET` | `/api/settings` | pragul alertei | `200` |
 | `PUT` | `/api/settings` | schimbă pragul (1–600 s) | `200` / `400` |
-| `GET` | `/actuator/health` | starea serverului și a bazei de date | `200` |
+| `GET` | `/actuator/health` | starea serverului (inclusiv baza de date), doar `UP` / `DOWN`, fără detalii | `200` / `503` |
 | — | `/swagger-ui.html` | **pagină din care poți încerca toate endpoint-urile** | — |
 
 Exemplu de statistici:
@@ -254,7 +256,7 @@ Oprire: `Ctrl + C` pentru server, `docker compose down` pentru baza de date (dat
 | **19** | **CI** cu GitHub Actions: la fiecare push, testele Java (`mvnw verify`) și scripturile bash (`bash -n`, ShellCheck, bitul `x`), în paralel | ce e CI, fișier YAML, `on`, `jobs`, `steps`, `runs-on`, `uses` vs `run`, cache Maven, `permissions`, `concurrency` | ✅ |
 | **20** | jobul **Docker**: construiește imaginea doar dacă testele trec și verifică că nu rulează ca root; insigna „CI passing” în README | `needs` (ordinea joburilor), Buildx, cache pentru straturi, `if: failure()`, artefacte | ✅ |
 | **21** | **CD**: după teste și ShellCheck, imaginea e publicată automat în **GitHub Container Registry** (`ghcr.io/vantohi923/posture-api`), cu etichetele `latest` și `sha-<commit>`; verificat: descărcată și pornită pe alt port, legată de baza reală | CI vs CD, registry de imagini, `GITHUB_TOKEN`, `permissions: packages: write`, tag-uri, rollback | ✅ |
-| *urmează* | **22**: protecție cu cheie API (secret în variabilă de mediu) | securitate, secrete | ⬜ |
+| **22** | **cheie API**: un filtru cere `X-API-Key` la scrieri (`401` altfel), comparată în timp constant; serverul nu pornește cu cheie goală; `health` fără detalii; butonul „Authorize” în Swagger; `app.py` și dashboard-ul trimit cheia; 6 teste noi (26 în total) | filtre servlet (`OncePerRequestFilter`), 401 vs 403, secrete în variabile de mediu, timing attack, CORS + headere proprii, de ce o cheie nu poate sta în React | ✅ |
 | *urmează* | **23–25**: AWS: EC2 (Linux + Docker Compose + nginx + HTTPS), deploy din GitHub Actions cu OIDC, Budget | cloud, IAM, Security Groups | ⬜ |
 
 ---
@@ -268,6 +270,7 @@ Oprire: `Ctrl + C` pentru server, `docker compose down` pentru baza de date (dat
 | `exec format error` la pornirea PostgreSQL | imaginea s-a descărcat corupt când discul C: era plin | eliberat spațiu, folosit `postgres:17-alpine` |
 | `Syntax error ... AS [*]day` în teste | `day` e cuvânt rezervat în H2 | alias redenumit în `stat_day` |
 | baza veche avea deja tabelele (create de Hibernate) | Flyway vrea, implicit, o bază goală | `baseline-on-migrate=true`: baza veche e „la V1”, rulează doar V2 și V3; datele rămân |
+| dashboard-ul ar fi primit „eroare CORS” în loc de 401 | CORS se aplică după filtrul cheii, deci răspunsul 401 nu avea antetul CORS | filtrul pune el `Access-Control-Allow-Origin` pe 401 (testat în `ApiKeyTest`) |
 | `monitor.sh` arăta `DOWN` deși serverul mergea (Git Bash) | `curl -o /dev/null`: curl-ul de Windows nu știe ce e `/dev/null` | durata cererii citită din răspuns (`-w`), fără `/dev/null` |
 | un fișier scris pe Windows avea terminația `CRLF` | pe Linux: `/bin/bash^M: bad interpreter` | `.gitattributes`: `*.sh text eol=lf` |
 | testele ar fi avut nevoie de Docker | testele foloseau baza reală | în teste, bază **H2 în memorie** (`src/test/resources/application.properties`) |
@@ -291,5 +294,5 @@ Oprire: `Ctrl + C` pentru server, `docker compose down` pentru baza de date (dat
 | Validation | — | verificarea datelor primite (`@NotNull`, `@Pattern`, `@Positive`) |
 | Actuator | — | `/actuator/health`, util la deploy |
 | springdoc-openapi | 3.3.0 | Swagger UI |
-| JUnit 5, Mockito, MockMvc, H2 | — | teste |
+| JUnit 5, Mockito, MockMvc, H2 | — | teste (26) |
 | Docker, Docker Compose | — | baza de date și aplicația în containere |

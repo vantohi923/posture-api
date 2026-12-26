@@ -35,6 +35,9 @@ services:
       DB_URL: jdbc:postgresql://postgres:5432/posture
       DB_USER: posture
       DB_PASSWORD: posture
+      # Ziua 22: cheia API. Se ia din variabila API_KEY a terminalului (sau din fișierul .env de lângă
+      # acest fișier); dacă lipsește, cheia locală. Pe AWS: API_KEY setată, cheia reală nu intră în Git.
+      API_KEY: ${API_KEY:-cheie-locala-doar-pentru-dezvoltare}
     ports:
       - "8080:8080"
 

@@ -16,6 +16,7 @@ import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 
 import com.jayway.jsonpath.JsonPath;
+import com.vantohi.posture_api.config.ApiKeyFilter;
 
 // Test de INTEGRARE: pornește toată aplicația (controller + service + repository + baza H2)
 // și trimite cereri HTTP „de probă” cu MockMvc, fără să deschidă un port real.
@@ -23,12 +24,15 @@ import com.jayway.jsonpath.JsonPath;
 @AutoConfigureMockMvc
 class ApiIntegrationTest {
 
+    // Ziua 22: scrierile cer cheia API (aceeași ca în src/test/resources/application.properties)
+    private static final String API_KEY = "cheie-de-test";
+
     @Autowired
     private MockMvc mockMvc;
 
     // Pornesc o sesiune și întorc id-ul ei
     private long startSession() throws Exception {
-        String json = mockMvc.perform(post("/api/sessions"))
+        String json = mockMvc.perform(post("/api/sessions").header(ApiKeyFilter.HEADER, API_KEY))
                 .andExpect(status().isCreated())
                 .andReturn().getResponse().getContentAsString();
         return ((Number) JsonPath.read(json, "$.id")).longValue();
@@ -62,7 +66,7 @@ class ApiIntegrationTest {
                     { "posture": "cocosat", "startedAt": "2027-01-10T10:02:00", "durationSeconds": 40 }
                 ] }
                 """;
-        mockMvc.perform(post("/api/sessions/" + id + "/events")
+        mockMvc.perform(post("/api/sessions/" + id + "/events").header(ApiKeyFilter.HEADER, API_KEY)
                         .contentType(MediaType.APPLICATION_JSON).content(events))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.length()").value(2));
@@ -73,12 +77,12 @@ class ApiIntegrationTest {
                 .andExpect(jsonPath("$.secondsPerPosture.cocosat").value(40))
                 .andExpect(jsonPath("$.totalSeconds").value(160));
 
-        mockMvc.perform(patch("/api/sessions/" + id + "/end"))
+        mockMvc.perform(patch("/api/sessions/" + id + "/end").header(ApiKeyFilter.HEADER, API_KEY))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.endedAt").isNotEmpty());
 
         // A doua închidere a aceleiași sesiuni -> 409 Conflict
-        mockMvc.perform(patch("/api/sessions/" + id + "/end"))
+        mockMvc.perform(patch("/api/sessions/" + id + "/end").header(ApiKeyFilter.HEADER, API_KEY))
                 .andExpect(status().isConflict());
     }
 
@@ -89,7 +93,7 @@ class ApiIntegrationTest {
                 { "events": [ { "posture": "culcat", "startedAt": "2027-01-10T10:00:00", "durationSeconds": 5 } ] }
                 """;
 
-        mockMvc.perform(post("/api/sessions/" + id + "/events")
+        mockMvc.perform(post("/api/sessions/" + id + "/events").header(ApiKeyFilter.HEADER, API_KEY)
                         .contentType(MediaType.APPLICATION_JSON).content(bad))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.error").exists());
@@ -108,17 +112,17 @@ class ApiIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.alertAfterSeconds").value(3));
 
-        mockMvc.perform(put("/api/settings")
+        mockMvc.perform(put("/api/settings").header(ApiKeyFilter.HEADER, API_KEY)
                         .contentType(MediaType.APPLICATION_JSON).content("{ \"alertAfterSeconds\": 5 }"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.alertAfterSeconds").value(5));
 
-        mockMvc.perform(put("/api/settings")
+        mockMvc.perform(put("/api/settings").header(ApiKeyFilter.HEADER, API_KEY)
                         .contentType(MediaType.APPLICATION_JSON).content("{ \"alertAfterSeconds\": 0 }"))
                 .andExpect(status().isBadRequest());
 
         // pun valoarea înapoi, ca să nu afecteze alte teste
-        mockMvc.perform(put("/api/settings")
+        mockMvc.perform(put("/api/settings").header(ApiKeyFilter.HEADER, API_KEY)
                 .contentType(MediaType.APPLICATION_JSON).content("{ \"alertAfterSeconds\": 3 }"));
     }
 }

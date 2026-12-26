@@ -641,7 +641,7 @@ Ultimul pas pornește imaginea și rulează `id -un`. Dacă răspunsul nu e `pos
 |---|---|
 | Ce e CI? | la fiecare push, codul e compilat și testat automat pe un server curat; greșelile se văd imediat, nu la integrare |
 | CI vs CD? | CI verifică; CD livrează automat (publicare imagine, deploy). Continuous **Delivery** = gata de lansat cu un click; Continuous **Deployment** = se lansează singur |
-| Ce rulează pipeline-ul tău? | 3 joburi: testele Java (20), verificarea scripturilor bash cu ShellCheck, build-ul imaginii Docker + verificarea că nu rulează ca root |
+| Ce rulează pipeline-ul tău? | 3 joburi: testele Java (26), verificarea scripturilor bash cu ShellCheck, build-ul imaginii Docker + verificarea că nu rulează ca root |
 | De ce `needs`? | ordinea: imaginea se construiește doar dacă testele au trecut |
 | De ce `npm ci` / `mvnw` și nu ce am instalat eu? | pe server totul pornește de la zero, cu versiunile fixate în proiect; „la mine merge” nu mai e o scuză |
 | Cum faci pipeline-ul mai rapid? | cache pentru dependențe și straturi Docker, joburi în paralel, anulez rulările vechi |
@@ -710,3 +710,77 @@ Imaginea descărcată din ghcr.io a pornit pe portul 8083, legată de baza real�
 | Cum faci rollback? | pornesc imaginea cu eticheta `sha-...` a versiunii anterioare; nu recompilez nimic |
 | De ce să nu folosești doar `latest` în producție? | nu știi exact ce versiune rulează și se poate schimba sub tine; în producție se folosește o etichetă fixă (sha sau versiune) |
 | Continuous Delivery vs Deployment, la tine? | acum am **Delivery**: imaginea e gata de lansat oricând. **Deployment** (pornire automată pe server) vine la AWS |
+
+---
+
+## 12. Securitate: cheia API (Ziua 22)
+
+### Problema
+Până acum, oricine știa adresa serverului putea trimite `DELETE /api/sessions/5` sau `PUT /api/settings`. Pe calculatorul meu nu conta; pe internet (AWS) contează.
+
+### Regula
+| Cerere | Fără cheie | Cu cheie greșită | Cu cheia corectă |
+|---|---|---|---|
+| `GET` (citire) | ✅ `200` | ✅ `200` | ✅ `200` |
+| `POST`, `PUT`, `PATCH`, `DELETE` (scriere) | ❌ `401` | ❌ `401` | ✅ merge |
+
+Cheia se trimite în header: `X-API-Key: <cheia>`.
+
+**De ce citirile rămân libere?** Dashboard-ul React rulează în browserul oricui îl deschide. Orice cheie pusă în codul lui JavaScript poate fi citită (F12 → Sources). Deci o cheie „ascunsă” în React **nu e secretă**. Am ales: citirile sunt publice (statistici de postură, nimic sensibil), iar scrierile cer cheia, pe care o au doar `app.py` (pe laptopul meu) și eu (o scriu în formularul de setări).
+
+### Cum merge: un FILTRU ([config/ApiKeyFilter.java](src/main/java/com/vantohi/posture_api/config/ApiKeyFilter.java))
+
+```mermaid
+flowchart LR
+    C["cerere HTTP"] --> F{"ApiKeyFilter<br/>scriere pe /api/** ?"}
+    F -- "nu (GET, OPTIONS)" --> K["controller"]
+    F -- "da, cheie bună" --> K
+    F -- "da, cheie lipsă / greșită" --> R["401 + {error: ...}<br/>controllerul nu e apelat"]
+```
+
+Un **filtru** (`OncePerRequestFilter`) rulează **înaintea** controllerului, la fiecare cerere, ca un portar la intrare:
+- `shouldNotFilter(...)`: întoarce `true` pentru cererile care **nu** trebuie verificate: tot ce nu e `/api/**` și tot ce nu e scriere. `OPTIONS` trece mereu, fiindcă e întrebarea CORS a browserului și browserul nu trimite cheia la ea.
+- `doFilterInternal(...)`: citește headerul. Dacă e bun, `chain.doFilter(...)` dă cererea mai departe. Dacă nu, scrie direct răspunsul `401` cu `{"error": "..."}`, în același format ca restul erorilor.
+
+### Detaliile care contează la interviu
+1. **Cheia nu e în cod.** `app.api-key=${API_KEY:cheie-locala-doar-pentru-dezvoltare}`: pe server se setează variabila de mediu `API_KEY`. Valoarea de după `:` merge doar local, iar la pornire serverul scrie un `WARN` dacă o folosește.
+2. **Cheie goală = serverul nu pornește.** Dacă `API_KEY` e setată, dar goală, constructorul filtrului aruncă o excepție. E mai bine să nu pornească deloc decât să pornească „deschis” din greșeală (*fail closed*). Verificat: `API_KEY= java -jar ...` → `Variabila API_KEY este goala`, exit 1.
+3. **Comparare în timp constant.** `MessageDigest.isEqual(...)` în loc de `equals(...)`. `equals` se oprește la primul caracter diferit, deci o cheie care începe corect ar fi respinsă puțin mai târziu. Cineva care măsoară foarte precis timpul răspunsului ar putea ghici cheia caracter cu caracter (*timing attack*).
+4. **CORS + 401.** CORS-ul (`CorsConfig`) se aplică **după** filtru. Fără o corecție, răspunsul 401 n-ar avea antetul CORS, iar browserul ar arăta în dashboard o „eroare CORS” fără mesajul nostru. De aceea filtrul pune el `Access-Control-Allow-Origin` pe 401. Tot pentru CORS, `allowedHeaders(..., "X-API-Key")` îi spune browserului că are voie să trimită headerul.
+5. **`/actuator/health` fără detalii** (`show-details=never`): înainte arăta tipul bazei de date, calea de pe disc și spațiul liber. Pe internet, astea ajută un atacator. Acum: doar `{"status":"UP"}`.
+6. **Swagger**: [config/OpenApiConfig.java](src/main/java/com/vantohi/posture_api/config/OpenApiConfig.java) descrie schema `apiKey`. În `/swagger-ui.html` apare butonul **Authorize**, unde scriu cheia o singură dată.
+7. **Loguri**: fiecare cerere respinsă apare ca `WARN ... Cerere respinsa: PUT /api/settings`. Cheia primită **nu** e scrisă în log.
+
+### Cine trimite cheia
+| Client | Cum |
+|---|---|
+| `app.py` ([client_api.py](https://github.com/vantohi923/posture-monitor-ml/blob/main/src/client_api.py)) | din variabila de mediu `POSTURE_API_KEY`, în headerul fiecărei scrieri; la `401` afișează un mesaj clar |
+| dashboard-ul | utilizatorul scrie cheia în formularul de setări (câmp `password`); după o salvare reușită, ea rămâne în `localStorage` |
+| Swagger | butonul **Authorize** |
+| curl | `curl -X PUT -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" -d '{"alertAfterSeconds":5}' http://localhost:8080/api/settings` |
+
+### Teste ([ApiKeyTest.java](src/test/java/com/vantohi/posture_api/ApiKeyTest.java), 6 teste noi, 26 în total)
+fără cheie → 401 (`POST`, `DELETE`); cheie greșită → 401; cheia bună → 201; `GET` fără cheie → 200; preflight CORS fără cheie → 200, iar 401 are antetul CORS; `health` fără `diskSpace`. Testele vechi trimit acum headerul la fiecare scriere.
+
+Verificat și pe serverul real (portul 8081, baza PostgreSQL): `PUT` fără cheie → 401, cu cheie greșită → 401, cu cheia bună → 200, `DELETE` fără cheie → 401, preflight → 200.
+
+### Limitele cheii API (spuse sincer, la interviu contează)
+- O singură cheie pentru toți: nu știu **cine** a făcut cererea, doar că avea cheia.
+- Dacă cheia scapă, trebuie schimbată peste tot (server, `app.py`, browser).
+- Fără HTTPS, cheia circulă în clar prin rețea. Pe AWS (Ziua 24) serverul va fi doar în spatele lui nginx cu **HTTPS**.
+- `localStorage` poate fi citit de orice JavaScript din pagină: dacă site-ul ar avea o vulnerabilitate XSS, cheia ar putea fi furată.
+
+**Pasul următor, pentru utilizatori reali:** **Spring Security** cu login și **JWT** (fiecare utilizator are contul lui, token-ul expiră, roluri).
+
+### Întrebări de interviu — securitate
+
+| Întrebare | Răspuns scurt |
+|---|---|
+| Cum ai securizat API-ul? | un filtru cere headerul `X-API-Key` la orice scriere; fără el → 401. Cheia vine din variabila de mediu `API_KEY`, nu din cod |
+| 401 vs 403? | 401 Unauthorized = **nu știu cine ești** (lipsește autentificarea sau e greșită). 403 Forbidden = **știu cine ești, dar n-ai voie** (ex. CORS de pe alt site, sau un utilizator fără rolul necesar) |
+| Ce e un filtru în Spring? | cod care rulează înaintea controllerului la fiecare cerere și poate opri cererea; Spring Security e, de fapt, un lanț de filtre |
+| De ce nu pui cheia în React? | tot codul din browser poate fi citit de oricine; o cheie din JavaScript nu e secretă |
+| Unde ții secretele? | variabile de mediu pe server, GitHub Secrets în CI; niciodată în Git. Dacă un secret a ajuns în Git, îl consider compromis și îl schimb |
+| Ce e un timing attack? | ghicirea unui secret din timpul de răspuns; se previne cu comparare în timp constant (`MessageDigest.isEqual`) |
+| Ce ai face pentru mai mulți utilizatori? | Spring Security + login + JWT cu expirare, parole cu BCrypt, roluri; cheia API rămâne doar pentru `app.py` (comunicare mașină–mașină) |
+| De ce `health` fără detalii? | principiul „expune doar ce trebuie”: informațiile despre sistem ajută un atacator |

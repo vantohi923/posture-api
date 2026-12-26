@@ -20,6 +20,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 
 import com.jayway.jsonpath.JsonPath;
+import com.vantohi.posture_api.config.ApiKeyFilter;
 
 // Ziua 14: teste pentru partea de BAZĂ DE DATE: migrările Flyway, constrângerile,
 // interogarea cu GROUP BY, view-ul cu LEFT JOIN și ștergerea în tranzacție.
@@ -27,6 +28,9 @@ import com.jayway.jsonpath.JsonPath;
 @SpringBootTest
 @AutoConfigureMockMvc
 class DatabaseTest {
+
+    // Ziua 22: scrierile cer cheia API (aceeași ca în src/test/resources/application.properties)
+    private static final String API_KEY = "cheie-de-test";
 
     @Autowired
     private MockMvc mockMvc;
@@ -36,14 +40,14 @@ class DatabaseTest {
     private JdbcTemplate jdbcTemplate;
 
     private long startSession() throws Exception {
-        String json = mockMvc.perform(post("/api/sessions"))
+        String json = mockMvc.perform(post("/api/sessions").header(ApiKeyFilter.HEADER, API_KEY))
                 .andExpect(status().isCreated())
                 .andReturn().getResponse().getContentAsString();
         return ((Number) JsonPath.read(json, "$.id")).longValue();
     }
 
     private void addEvents(long sessionId, String eventsJson) throws Exception {
-        mockMvc.perform(post("/api/sessions/" + sessionId + "/events")
+        mockMvc.perform(post("/api/sessions/" + sessionId + "/events").header(ApiKeyFilter.HEADER, API_KEY)
                         .contentType(MediaType.APPLICATION_JSON).content(eventsJson))
                 .andExpect(status().isCreated());
     }
@@ -158,7 +162,7 @@ class DatabaseTest {
                 { "events": [ { "posture": "drept", "startedAt": "2027-02-07T10:00:00", "durationSeconds": 10 } ] }
                 """);
 
-        mockMvc.perform(delete("/api/sessions/" + id))
+        mockMvc.perform(delete("/api/sessions/" + id).header(ApiKeyFilter.HEADER, API_KEY))
                 .andExpect(status().isNoContent());
 
         mockMvc.perform(get("/api/sessions/" + id))
@@ -168,7 +172,7 @@ class DatabaseTest {
         assertEquals(0, left);
 
         // A doua ștergere -> 404
-        mockMvc.perform(delete("/api/sessions/" + id))
+        mockMvc.perform(delete("/api/sessions/" + id).header(ApiKeyFilter.HEADER, API_KEY))
                 .andExpect(status().isNotFound());
     }
 }
