@@ -1,0 +1,56 @@
+# Ziua 23: aplicația pe serverul din AWS (EC2, Ubuntu).
+#
+# Diferențe față de docker-compose.yml din rădăcina proiectului (cel pentru calculatorul meu):
+#   - serverul Java NU se construiește din cod (build: .), ci se DESCARCĂ gata făcut din ghcr.io
+#     (imaginea publicată automat de GitHub Actions, Ziua 21);
+#   - parolele și cheia API vin din fișierul .env de lângă acest fișier, care stă DOAR pe server
+#     (nu în Git). Model: .env.example;
+#   - nimic nu e deschis spre internet: porturile sunt legate de 127.0.0.1 (doar serverul însuși).
+#     Din exterior se va ajunge la aplicație doar prin nginx (Ziua 24);
+#   - restart: unless-stopped -> containerele pornesc singure după un restart al serverului.
+#
+# Pe server:
+#   docker compose up -d        # pornește (descarcă imaginile la prima rulare)
+#   docker compose ps           # starea containerelor
+#   docker compose logs -f api  # logurile serverului Java
+#   docker compose pull && docker compose up -d   # actualizare la ultima imagine din ghcr.io
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: posture-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: posture
+      POSTGRES_USER: posture
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Lipseste DB_PASSWORD in .env}
+    volumes:
+      - posture-data:/var/lib/postgresql/data
+    # Fără „ports”: baza e accesibilă DOAR din rețeaua Docker (de containerul api), nu din exterior
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "posture", "-d", "posture"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    image: ghcr.io/vantohi923/posture-api:${IMAGE_TAG:-latest}
+    container_name: posture-api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    stop_grace_period: 30s
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/posture
+      DB_USER: posture
+      DB_PASSWORD: ${DB_PASSWORD:?Lipseste DB_PASSWORD in .env}
+      API_KEY: ${API_KEY:?Lipseste API_KEY in .env}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:5173}
+      # Serverul are doar 1 GB RAM: limitez memoria Java (heap) la 256 MB
+      JAVA_TOOL_OPTIONS: -Xmx256m
+    ports:
+      - "127.0.0.1:8080:8080"   # doar de pe server (curl localhost:8080); din internet NU
+
+volumes:
+  posture-data:

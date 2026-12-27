@@ -35,3 +35,6 @@ build/
 # Ziua 16-18: copiile bazei de date si logurile scripturilor (contin date personale, nu intra in Git)
 backups/
 logs/
+
+# Ziua 23: secretele de pe server (modelul e deploy/.env.example)
+.env
