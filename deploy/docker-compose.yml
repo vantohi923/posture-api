@@ -47,8 +47,10 @@ services:
       DB_PASSWORD: ${DB_PASSWORD:?Lipseste DB_PASSWORD in .env}
       API_KEY: ${API_KEY:?Lipseste API_KEY in .env}
       CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:5173}
-      # Serverul are doar 1 GB RAM: limitez memoria Java (heap) la 256 MB
-      JAVA_TOOL_OPTIONS: -Xmx256m
+      # Serverul are doar 1 GB RAM: limitez memoria Java (heap) la 256 MB.
+      # Fusul orar: containerul rulează implicit în UTC, dar app.py trimite ora României.
+      # Fără asta, ora de început a sesiunii (pusă de server) era cu 2 ore în urmă.
+      JAVA_TOOL_OPTIONS: -Xmx256m -Duser.timezone=Europe/Bucharest
     ports:
       - "127.0.0.1:8080:8080"   # doar de pe server (curl localhost:8080); din internet NU
 
