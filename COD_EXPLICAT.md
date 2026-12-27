@@ -784,3 +784,73 @@ Verificat și pe serverul real (portul 8081, baza PostgreSQL): `PUT` fără chei
 | Ce e un timing attack? | ghicirea unui secret din timpul de răspuns; se previne cu comparare în timp constant (`MessageDigest.isEqual`) |
 | Ce ai face pentru mai mulți utilizatori? | Spring Security + login + JWT cu expirare, parole cu BCrypt, roluri; cheia API rămâne doar pentru `app.py` (comunicare mașină–mașină) |
 | De ce `health` fără detalii? | principiul „expune doar ce trebuie”: informațiile despre sistem ajută un atacator |
+
+---
+
+## 13. AWS: serverul EC2 (Ziua 23)
+
+### Ce am construit
+
+```mermaid
+flowchart LR
+    L["laptop<br/>(Git Bash)"] -- "SSH :22<br/>doar IP-ul meu" --> E
+    I["internet"] -. "8080, 5432: BLOCATE" .-> E
+    subgraph E["EC2 posture-server (Ubuntu 24.04, Stockholm)"]
+        A["posture-api<br/>127.0.0.1:8080"] --> D[("posture-db<br/>PostgreSQL, doar intern")]
+    end
+    G["ghcr.io"] -- "docker compose pull" --> A
+```
+
+### Pașii, pe scurt
+
+| Pas | Ce am făcut | De ce |
+|---|---|---|
+| cont | **MFA** (TOTP, aplicația Parole de pe iPhone) + limită lunară de cheltuieli | contul e protejat chiar dacă parola scapă; nu pot avea facturi-surpriză |
+| instanța | **t3.micro** (2 vCPU, 1 GB RAM), **Ubuntu 24.04 LTS**, x86_64 | cea mai mică instanță suficientă; LTS = actualizări de securitate ani de zile; x86 pentru că imaginea Docker e x86 |
+| cheia SSH | pereche **ED25519**; cheia privată `.pem` doar pe laptop (`chmod 400`), cea publică pusă automat pe server | intru fără parolă; cheia privată nu circulă niciodată prin rețea |
+| firewall | **Security Group** `posture-sg`: 22 doar de la IP-ul meu (`/32`), 80 și 443 de oriunde | doar ce trebuie e deschis; 8080 și 5432 rămân închise |
+| disc | 20 GB **gp3**, **criptat** (KMS, cheia `aws/ebs`), `Delete on termination` | datele criptate „la odihnă”; la ștergerea instanței nu rămâne un disc uitat care costă |
+| rol IAM | **niciunul** („default AWS service access” nebifat) | serverul nu are nevoie de alte servicii AWS → least privilege |
+| pe server | `apt update && apt upgrade`; **swap 2 GB**; `docker.io` + `docker-compose-v2`; `usermod -aG docker ubuntu` | sistem la zi; 1 GB RAM e puțin pentru Java + PostgreSQL; docker fără `sudo` |
+| aplicația | `deploy/docker-compose.yml` + `.env` cu secrete din `openssl rand -hex 32` | imaginea vine gata făcută din ghcr.io; secretele nu sunt în Git |
+
+### `deploy/docker-compose.yml` vs cel local
+
+| | local (`docker-compose.yml`) | server (`deploy/docker-compose.yml`) |
+|---|---|---|
+| serverul Java | `build: .` (din cod) | `image: ghcr.io/vantohi923/posture-api` |
+| parole | `posture` (doar de test) | din `.env`: `${DB_PASSWORD:?...}` = **obligatoriu**, altfel nu pornește |
+| porturi | 5433 și 8080 deschise pe laptop | baza: **niciun port**; Java: `127.0.0.1:8080` (doar de pe server) |
+| după restart | pornești manual | `restart: unless-stopped` |
+| memorie Java | implicit | `JAVA_TOOL_OPTIONS: -Xmx256m` (serverul are 1 GB) |
+
+### Verificat
+- pe server: `docker compose ps` → ambele **Up**, baza **healthy**; `curl localhost:8080/actuator/health` → `UP`; `/api/settings` → `{"id":1,"alertAfterSeconds":3}` (Flyway a creat schema în baza nouă);
+- din internet: `curl http://56.228.31.243:8080` → **nu răspunde** (corect).
+
+### Comenzi utile pe server
+```bash
+ssh -i ~/.ssh/posture-key.pem ubuntu@<IP>         # conectare
+cd ~/posture && docker compose ps                  # stare
+docker compose logs -f api                         # loguri live (Ctrl+C = ieșire)
+docker compose pull && docker compose up -d        # actualizare la ultima imagine
+IMAGE_TAG=sha-xxxxxxx docker compose up -d         # rollback la o versiune anume
+free -h; df -h /; docker stats --no-stream         # memorie, disc, consum pe container
+```
+
+### Costuri și oprire
+~13 $/lună dacă rulează non-stop (instanța ~8 $, IP public ~3,6 $, disc ~1,7 $), plătite din credite. **Stop** = plătesc doar discul (IP-ul public se schimbă la pornire); **Terminate** = șters definitiv, cost 0.
+
+### Întrebări de interviu — AWS
+
+| Întrebare | Răspuns scurt |
+|---|---|
+| Ce e EC2? | un server virtual în cloud; aleg sistemul (AMI), mărimea (tipul instanței), discul (EBS) și firewall-ul (Security Group) |
+| Ce e un Security Group? | firewall la nivel de instanță, cu reguli „permite”: port + sursă. Al meu: 22 doar de la IP-ul meu, 80/443 public |
+| IP public vs privat? | privatul (`172.31.x.x`) e în rețeaua internă AWS (VPC); publicul e adresa de pe internet. Fără Elastic IP, publicul se schimbă la Stop/Start |
+| Cum te conectezi la server? | SSH cu cheie: `ssh -i cheie.pem ubuntu@IP`; nu există parolă |
+| Unde ții secretele pe server? | în `.env` cu `chmod 600`, generate cu `openssl`, niciodată în Git; Compose refuză să pornească dacă lipsesc (`${VAR:?}`) |
+| De ce baza de date nu are port deschis? | nu are nevoie: doar containerul Java vorbește cu ea, prin rețeaua Docker. Mai puțin expus = mai sigur |
+| Ce faci dacă serverul rămâne fără memorie? | `free -h`, `docker stats`; am pus swap 2 GB și am limitat heap-ul Java (`-Xmx256m`); altfel o instanță mai mare (t3.small) |
+| Cum controlezi costurile? | limită lunară + alerte, instanță mică, opresc ce nu folosesc, `Delete on termination` pe disc |
+| Ce ai face diferit într-o firmă? | infrastructura ca cod (Terraform), baza în RDS (backup automat), acces prin SSM în loc de SSH deschis, loguri în CloudWatch |
