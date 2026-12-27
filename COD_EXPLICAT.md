@@ -854,3 +854,64 @@ free -h; df -h /; docker stats --no-stream         # memorie, disc, consum pe co
 | Ce faci dacă serverul rămâne fără memorie? | `free -h`, `docker stats`; am pus swap 2 GB și am limitat heap-ul Java (`-Xmx256m`); altfel o instanță mai mare (t3.small) |
 | Cum controlezi costurile? | limită lunară + alerte, instanță mică, opresc ce nu folosesc, `Delete on termination` pe disc |
 | Ce ai face diferit într-o firmă? | infrastructura ca cod (Terraform), baza în RDS (backup automat), acces prin SSM în loc de SSH deschis, loguri în CloudWatch |
+
+---
+
+## 14. nginx + HTTPS + domeniu (Ziua 24)
+
+### Drumul unei cereri
+```
+browser ── https://posture-vali.duckdns.org ──► DNS (DuckDNS): = 13.62.97.231 (Elastic IP)
+        ──► Security Group: 443 permis ──► nginx :443 (decriptează TLS cu certificatul Let's Encrypt)
+        ──► proxy_pass http://127.0.0.1:8080 ──► posture-api (Docker) ──► PostgreSQL (Docker)
+```
+
+| Piesă | Ce face | De ce |
+|---|---|---|
+| **Elastic IP** | IP public fix, legat de instanță | fără el, IP-ul se schimbă la fiecare Stop/Start și domeniul ar arăta spre altă adresă |
+| **DuckDNS** | subdomeniu gratuit: `posture-vali.duckdns.org` → Elastic IP (înregistrare DNS de tip A) | certificatele HTTPS se dau pe nume de domeniu; și un nume e mai ușor de reținut |
+| **nginx** | **reverse proxy**: primește cererile pe 80/443 și le trimite la Java pe `127.0.0.1:8080` | Java nu e expus direct; nginx face HTTPS, redirecturi, iar pe viitor cache, limitare de cereri, mai multe aplicații pe același server |
+| **certbot + Let's Encrypt** | certificat TLS gratuit (90 de zile), configurează singur nginx pe 443, redirect 301 HTTP → HTTPS | trafic criptat: cheia API nu circulă în clar; fără HTTPS, un dashboard pe `https://` n-ar avea voie să ceară date (*mixed content*) |
+| **timer systemd** (`certbot.timer`) | reînnoiește certificatul automat, înainte de expirare | nu trebuie să-mi amintesc la fiecare 90 de zile |
+
+Configurația nginx (`/etc/nginx/sites-available/posture`, activată prin legătură în `sites-enabled/`):
+```nginx
+server {
+    listen 80;
+    server_name posture-vali.duckdns.org;
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;                       # IP-ul real al clientului
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;                    # http sau https
+    }
+}
+```
+Certbot a adăugat apoi blocul `listen 443 ssl` cu calea certificatului și redirecționarea de pe 80.
+
+**Verificat din internet:** `https://.../actuator/health` → 200 `UP`; `http://...` → 301 spre `https://`; certificatul emis de Let's Encrypt.
+
+### Comenzi
+```bash
+sudo nginx -t                          # verifică configurația ÎNAINTE de reload
+sudo systemctl reload nginx            # aplică fără să întrerupă conexiunile
+sudo tail -f /var/log/nginx/access.log # cine accesează serverul
+sudo certbot certificates              # certificatele și data expirării
+sudo certbot renew --dry-run           # test de reînnoire
+systemctl list-timers | grep certbot   # când rulează reînnoirea automată
+```
+
+### Întrebări de interviu — nginx, DNS, HTTPS
+
+| Întrebare | Răspuns scurt |
+|---|---|
+| Ce e un reverse proxy? | un server care stă în fața aplicației: primește cererile clienților și le trimite aplicației (nginx → Java). Clientul vorbește doar cu nginx |
+| Forward vs reverse proxy? | forward = în fața **clienților** (ex. proxy-ul unei firme spre internet); reverse = în fața **serverelor** |
+| Ce face DNS? | traduce un nume (`posture-vali.duckdns.org`) într-o adresă IP; înregistrarea de tip **A** = nume → IPv4 |
+| Cum funcționează HTTPS, pe scurt? | TLS: serverul arată un certificat semnat de o autoritate în care browserul are încredere (Let's Encrypt); se negociază o cheie de sesiune, apoi tot traficul e criptat |
+| Cum a verificat Let's Encrypt că domeniul e al tău? | provocarea **HTTP-01**: certbot pune un fișier temporar pe server, iar Let's Encrypt îl cere prin `http://domeniu/.well-known/acme-challenge/...` |
+| De ce certificate de 90 de zile? | dacă o cheie scapă, e validă puțin timp; reînnoirea e automată, deci nu deranjează |
+| De ce `nginx -t` înainte de reload? | o greșeală de sintaxă ar opri nginx; testul o prinde înainte |
+| `reload` vs `restart`? | reload aplică noua configurație fără să închidă conexiunile existente; restart oprește și pornește procesul |
+| Ce e mixed content? | o pagină HTTPS care încarcă date de pe HTTP; browserul le blochează, deci și API-ul trebuie să fie pe HTTPS |
