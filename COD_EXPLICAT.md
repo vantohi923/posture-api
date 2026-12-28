@@ -915,3 +915,73 @@ systemctl list-timers | grep certbot   # când rulează reînnoirea automată
 | De ce `nginx -t` înainte de reload? | o greșeală de sintaxă ar opri nginx; testul o prinde înainte |
 | `reload` vs `restart`? | reload aplică noua configurație fără să închidă conexiunile existente; restart oprește și pornește procesul |
 | Ce e mixed content? | o pagină HTTPS care încarcă date de pe HTTP; browserul le blochează, deci și API-ul trebuie să fie pe HTTPS |
+
+---
+
+## 15. Deploy automat și backup zilnic (Ziua 25)
+
+### Ideea: „pull”, nu „push”
+Varianta obișnuită de deploy e **push**: GitHub Actions intră prin SSH pe server și rulează comenzile. La mine portul 22 e deschis **doar pentru IP-ul meu**, iar GitHub ar avea nevoie de el deschis pentru oricine, plus de cheia serverului salvată în GitHub.
+
+Am ales **pull**: serverul **întreabă singur**, la fiecare 5 minute, dacă în ghcr.io a apărut o imagine nouă. Nu deschid niciun port în plus și nu țin niciun secret în GitHub: serverul doar citește o imagine publică. (Așa funcționează și unelte ca Watchtower sau ArgoCD.)
+
+```
+git push ─► GitHub Actions: teste + ShellCheck ─► imagine nouă în ghcr.io
+                                                         ▲
+server: posture-update.timer (la 5 min) ─► update.sh ────┘ docker compose pull
+         └─ imagine nouă? ─► recreez api ─► aștept health = UP ─► șterg imaginile vechi
+```
+
+**Dezavantaj, spus sincer:** până la 5 minute întârziere, iar dacă versiunea nouă nu pornește, nu se face rollback singur (update.sh doar raportează eroarea; rollback manual cu `IMAGE_TAG=sha-...`).
+
+### Fișierele din `deploy/`
+
+| Fișier | Ce face |
+|---|---|
+| [update.sh](deploy/update.sh) | `docker compose pull` → `up -d` → compară ID-ul imaginii înainte/după → dacă e nouă, așteaptă `health` = UP (max. 2 min) → `docker image prune` |
+| [posture-update.service](deploy/posture-update.service) | unitate systemd `Type=oneshot`: rulează o dată `update.sh`, ca utilizatorul `ubuntu` |
+| [posture-update.timer](deploy/posture-update.timer) | „cron-ul lui systemd”: pornește serviciul la 2 min după boot, apoi la fiecare 5 min |
+| [install.sh](deploy/install.sh) | instalarea pe server, **idempotentă** (o poți rula de oricâte ori): fus orar, descarcă fișierele, instalează timer-ul, pune linia de backup în `crontab`; nu atinge `.env` și nici datele |
+
+### Backup zilnic
+`scripts/backup.sh` din **Ziua 16** (același script ca pe laptop) rulează pe server din **cron**, la **03:15**, și păstrează ultimele **7** copii comprimate (`backups/`, `chmod 700`). Linia din `crontab`:
+```
+15 3 * * * /home/ubuntu/posture/scripts/backup.sh -k 7 >> /home/ubuntu/posture/backups/cron.log 2>&1
+```
+`>> ... 2>&1` = și mesajele normale, și erorile ajung în `cron.log` (cron nu are terminal).
+
+**Limita:** copiile stau pe **același disc** cu baza de date. Dacă se strică discul sau șterg instanța, se pierd și ele. Pasul următor ar fi copierea lor în **S3** (alt serviciu, altă locație).
+
+### cron vs timer systemd (le folosesc pe amândouă)
+| | cron | timer systemd |
+|---|---|---|
+| sintaxă | 5 câmpuri: `15 3 * * *` | fișier `.timer` (`OnUnitActiveSec=5min`) |
+| loguri | trebuie redirecționate (`>> fișier 2>&1`) | automat în jurnal: `journalctl -u posture-update` |
+| dependențe | nu | `After=docker.service`, `Requires=docker.service` |
+| unde l-am folosit | backup (clasic, apare des la interviuri) | deploy (modern, standard pe Ubuntu) |
+
+### Două bug-uri găsite azi
+1. **Fusul orar.** În producție, o sesiune pornită la 01:54 apărea „ieri, 23:54”. Containerul Java rula în UTC, iar `app.py` trimite ora României: ora sesiunii (pusă de server) și ora perioadelor (puse de laptop) erau în fusuri diferite. Rezolvare: `-Duser.timezone=Europe/Bucharest` pentru JVM. Varianta „de manual” într-o aplicație mare: totul în **UTC** (`Instant`), convertit în ora locală doar la afișare.
+2. **SIGPIPE + `pipefail`** (prins de ShellCheck, SC2337): `curl ... | grep -q UP` putea raporta eroare deși serverul era UP, pentru că `grep -q` iese la prima potrivire și `curl` primește SIGPIPE. Rezolvare: răspunsul într-o variabilă, apoi `grep -q ... <<< "$response"`.
+
+### Comenzi pe server
+```bash
+systemctl list-timers | grep posture       # când rulează următoarea verificare
+journalctl -u posture-update -n 20         # ce a făcut (Nimic nou / Imagine noua ... OK)
+sudo systemctl start posture-update        # forțez o verificare acum
+crontab -l                                 # linia backup-ului
+ls -lh ~/posture/backups/                  # copiile
+tail ~/posture/backups/backup.log
+```
+
+### Întrebări de interviu — deploy și operare
+
+| Întrebare | Răspuns scurt |
+|---|---|
+| Cum ajunge codul tău în producție? | push pe `main` → CI: teste, ShellCheck, imagine Docker în ghcr.io → serverul o descarcă singur în ≤5 min (timer systemd), recreează containerul și verifică `health` |
+| Push vs pull deploy? | push: CI-ul intră pe server (are nevoie de acces și chei); pull: serverul își ia singur versiunea nouă (fără porturi deschise, fără secrete în CI), dar cu o mică întârziere |
+| Cum faci rollback? | `IMAGE_TAG=sha-<commit bun>` în `.env`, apoi `docker compose up -d`; imaginea veche e încă în ghcr.io |
+| Ce e un timer systemd? | o unitate care pornește un serviciu la intervale sau la ore fixe, ca cron, dar cu loguri în `journalctl` și dependențe între servicii |
+| Ce înseamnă idempotent? | un script care dă același rezultat oricâte ori îl rulezi (install.sh: a doua oară doar aduce fișierele la zi) |
+| Cum ai backup la baza din producție? | `pg_dump` comprimat, zilnic din cron, ultimele 7 copii, verificate cu `gzip -t`; următorul pas: copie în S3, pentru că acum stau pe același disc |
+| Ce problemă ai avut în producție? | fusul orar: containerul în UTC, clientul în ora României; am aflat-o pentru că datele din dashboard nu se potriveau cu realitatea |

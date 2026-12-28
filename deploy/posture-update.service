@@ -1,0 +1,13 @@
+# Ziua 25: serviciul systemd care rulează o dată update.sh (deploy automat).
+# Pornit de posture-update.timer. Instalat de install.sh în /etc/systemd/system/.
+
+[Unit]
+Description=posture-api: actualizare automata din ghcr.io
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+# oneshot = rulează, se termină, gata (nu e un proces care stă pornit)
+Type=oneshot
+User=ubuntu
+ExecStart=/home/ubuntu/posture/update.sh

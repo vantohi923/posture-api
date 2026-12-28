@@ -67,18 +67,18 @@ jobs:
       # bash -n = verifică doar sintaxa, fără să ruleze scriptul
       - name: Verific sintaxa
         run: |
-          for f in scripts/*.sh; do
+          for f in scripts/*.sh deploy/*.sh; do
             bash -n "$f" && echo "OK  $f"
           done
 
       # ShellCheck e deja instalat pe mașinile Ubuntu de la GitHub
       - name: ShellCheck
-        run: shellcheck --version && shellcheck scripts/*.sh
+        run: shellcheck --version && shellcheck scripts/*.sh deploy/*.sh
 
       # Scripturile trebuie să fie executabile (bitul x salvat în git: 100755)
       - name: Verific permisiunile
         run: |
-          for f in scripts/*.sh; do
+          for f in scripts/*.sh deploy/*.sh; do
             test -x "$f" || { echo "NU e executabil: $f" >&2; exit 1; }
           done
           echo "Toate scripturile sunt executabile"
@@ -165,4 +165,6 @@ jobs:
             echo "${{ steps.meta.outputs.tags }}"
             echo '```'
             echo "Descărcare: \`docker pull ghcr.io/${{ github.repository }}:latest\`"
+            echo ""
+            echo "Ziua 25: serverul din AWS o preia singur în cel mult 5 minute (deploy/update.sh, timer systemd)."
           } >> "$GITHUB_STEP_SUMMARY"

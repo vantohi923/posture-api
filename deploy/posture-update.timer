@@ -1,0 +1,13 @@
+# Ziua 25: timer systemd = „cron-ul” lui systemd. Pornește posture-update.service:
+# la 2 minute după pornirea serverului, apoi la fiecare 5 minute.
+# Verificare:  systemctl list-timers | grep posture
+
+[Unit]
+Description=posture-api: verifica la fiecare 5 minute daca exista o imagine noua
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target

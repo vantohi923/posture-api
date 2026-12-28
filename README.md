@@ -6,9 +6,24 @@ Server REST în **Java (Spring Boot)** pentru proiectul [posture-monitor-ml](htt
 
 Aplicația de pe laptop (Python) recunoaște postura din camera web. Acest server **primește evenimentele** de la ea, le **salvează** în PostgreSQL și **calculează statistici** (de exemplu: „azi ai stat cocoșat 47 de minute, adică 24% din timp”).
 
-> **Stadiu:** Zilele 0–24 ✅ — **online: [https://posture-vali.duckdns.org/swagger-ui.html](https://posture-vali.duckdns.org/swagger-ui.html)** · dashboard: **[posture-dashboard-sage.vercel.app](https://posture-dashboard-sage.vercel.app)** · **rulează în AWS** (EC2, Ubuntu 24.04, regiunea Stockholm), din imaginea publicată în ghcr.io ([deploy/](deploy/));  **securitate**: scrierile (`POST`, `PUT`, `PATCH`, `DELETE`) cer o **cheie API** în headerul `X-API-Key` (altfel `401`), `/actuator/health` nu mai arată detalii. **CI/CD cu GitHub Actions**: la fiecare push rulează automat testele, ShellCheck și build-ul imaginii Docker ([.github/workflows/ci.yml](.github/workflows/ci.yml)); dacă totul trece, imaginea e **publicată automat** în GitHub Container Registry: `docker pull ghcr.io/vantohi923/posture-api`.
+> **Stadiu:** Zilele 0–25 ✅ — **deploy automat**: la un push pe `main`, CI-ul publică imaginea, iar serverul din AWS o preia singur în ≤5 minute; **backup zilnic** al bazei de date (cron) · — **online: [https://posture-vali.duckdns.org/swagger-ui.html](https://posture-vali.duckdns.org/swagger-ui.html)** · dashboard: **[posture-dashboard-sage.vercel.app](https://posture-dashboard-sage.vercel.app)** · **rulează în AWS** (EC2, Ubuntu 24.04, regiunea Stockholm), din imaginea publicată în ghcr.io ([deploy/](deploy/));  **securitate**: scrierile (`POST`, `PUT`, `PATCH`, `DELETE`) cer o **cheie API** în headerul `X-API-Key` (altfel `401`), `/actuator/health` nu mai arată detalii. **CI/CD cu GitHub Actions**: la fiecare push rulează automat testele, ShellCheck și build-ul imaginii Docker ([.github/workflows/ci.yml](.github/workflows/ci.yml)); dacă totul trece, imaginea e **publicată automat** în GitHub Container Registry: `docker pull ghcr.io/vantohi923/posture-api`.
 >
 > Pe lângă asta: API complet (sesiuni, evenimente, statistici, setări), erori clare, **26 de teste** care trec, schema bazei scrisă de mână în SQL (Flyway: constrângeri, indecși, view), statistici calculate în SQL (`GROUP BY`), 23 de interogări de exersat în [sql/interogari.sql](sql/interogari.sql), **scripturi bash** pentru pornire/oprire, backup, raport și monitorizare ([scripts/](scripts/)), serverul rulează în Docker fără root și se oprește curat la `SIGTERM`, Swagger, Docker, CORS pentru [posture-dashboard](https://github.com/vantohi923/posture-dashboard) (React); `app.py` din proiectul ML trimite deja datele. Urmează: deploy pe AWS.
+
+### Cum rulează în producție
+
+```mermaid
+flowchart LR
+    D["git push pe main"] --> CI["GitHub Actions<br/>26 de teste, ShellCheck,<br/>imagine Docker"]
+    CI -- "push" --> R[("ghcr.io")]
+    subgraph EC2["AWS EC2 · Ubuntu 24.04 · Stockholm"]
+        T["timer systemd<br/>la 5 minute: update.sh"] -- "docker compose pull" --> R
+        N["nginx :443<br/>HTTPS Let's Encrypt"] --> A["posture-api<br/>127.0.0.1:8080"]
+        A --> P[("PostgreSQL<br/>fără port public")]
+        C["cron 03:15<br/>backup.sh"] --> P
+    end
+    U["dashboard (Vercel)<br/>app.py (laptop)"] -- "https" --> N
+```
 
 Explicația fiecărei clase, pe înțelesul unui începător: **[COD_EXPLICAT.md](COD_EXPLICAT.md)**.
 
@@ -259,7 +274,7 @@ Oprire: `Ctrl + C` pentru server, `docker compose down` pentru baza de date (dat
 | **22** | **cheie API**: un filtru cere `X-API-Key` la scrieri (`401` altfel), comparată în timp constant; serverul nu pornește cu cheie goală; `health` fără detalii; butonul „Authorize” în Swagger; `app.py` și dashboard-ul trimit cheia; 6 teste noi (26 în total) | filtre servlet (`OncePerRequestFilter`), 401 vs 403, secrete în variabile de mediu, timing attack, CORS + headere proprii, de ce o cheie nu poate sta în React | ✅ |
 | **23** | **AWS EC2**: server Ubuntu 24.04 (t3.micro, Stockholm), Security Group (SSH doar de la IP-ul meu, 80/443 public), disc criptat, MFA pe cont, limită de cheltuieli; pe server: `apt upgrade`, swap 2 GB, Docker; aplicația pornită cu [deploy/docker-compose.yml](deploy/docker-compose.yml) din imaginea ghcr.io, secrete generate cu `openssl` în `.env` (`chmod 600`), porturi doar pe `127.0.0.1` | EC2, AMI, tipuri de instanțe, Security Groups, chei SSH, IP public vs privat, EBS, swap, `systemctl`, grupuri Linux, MFA/TOTP, least privilege | ✅ |
 | **24** | **Elastic IP** (adresă fixă), subdomeniu gratuit **DuckDNS** (`posture-vali.duckdns.org`), **nginx** ca reverse proxy (80/443 → `127.0.0.1:8080`), **HTTPS** cu Let's Encrypt (certbot, redirect HTTP → HTTPS, reînnoire automată cu timer systemd) | DNS, reverse proxy, TLS/certificate, `X-Forwarded-*`, mixed content, `nginx -t`, `systemctl reload` | ✅ |
-| *urmează* | **25**: deploy automat din GitHub Actions (la fiecare push pe `main`) | CD complet | ⬜ |
+| **25** | **deploy automat** („pull”): pe server, un **timer systemd** rulează [deploy/update.sh](deploy/update.sh) la 5 minute: `docker compose pull`, recreează containerul doar dacă imaginea e nouă, verifică `health` = UP, șterge imaginile vechi; **backup zilnic** cu `cron` (03:15, ultimele 7 copii); totul instalat cu un singur script, [deploy/install.sh](deploy/install.sh) (idempotent); fusul orar al serverului și al JVM-ului = Europe/Bucharest | push vs pull deploy, systemd (`.service`, `.timer`, `daemon-reload`, `journalctl`), cron, idempotență, fusuri orare (bug găsit în producție), SIGPIPE + `pipefail` (prins de ShellCheck) | ✅ |
 
 ---
 
@@ -274,6 +289,8 @@ Oprire: `Ctrl + C` pentru server, `docker compose down` pentru baza de date (dat
 | baza veche avea deja tabelele (create de Hibernate) | Flyway vrea, implicit, o bază goală | `baseline-on-migrate=true`: baza veche e „la V1”, rulează doar V2 și V3; datele rămân |
 | dashboard-ul ar fi primit „eroare CORS” în loc de 401 | CORS se aplică după filtrul cheii, deci răspunsul 401 nu avea antetul CORS | filtrul pune el `Access-Control-Allow-Origin` pe 401 (testat în `ApiKeyTest`) |
 | `monitor.sh` arăta `DOWN` deși serverul mergea (Git Bash) | `curl -o /dev/null`: curl-ul de Windows nu știe ce e `/dev/null` | durata cererii citită din răspuns (`-w`), fără `/dev/null` |
+| în producție, sesiunea apărea „ieri 23:54” deși era azi 01:54 | containerul Java rula în **UTC**, iar `app.py` trimite ora României (UTC+2): două fusuri orare amestecate | `-Duser.timezone=Europe/Bucharest` în `deploy/docker-compose.yml` (varianta „de manual”: totul în UTC, convertit doar la afișare) |
+| ShellCheck: `curl \| grep -q` cu `pipefail` | `grep -q` se oprește la prima potrivire, `curl` primește SIGPIPE, iar pipe-ul raportează eroare deși serverul e UP | răspunsul pus întâi într-o variabilă, apoi `grep -q <<< "$response"` |
 | un fișier scris pe Windows avea terminația `CRLF` | pe Linux: `/bin/bash^M: bad interpreter` | `.gitattributes`: `*.sh text eol=lf` |
 | testele ar fi avut nevoie de Docker | testele foloseau baza reală | în teste, bază **H2 în memorie** (`src/test/resources/application.properties`) |
 
